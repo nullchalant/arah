@@ -1,0 +1,85 @@
+// Package model holds ARAH's shared data types.
+package model
+
+import "time"
+
+// Severity mirrors nuclei/CVSS-style buckets.
+type Severity string
+
+const (
+	SevInfo     Severity = "info"
+	SevLow      Severity = "low"
+	SevMedium   Severity = "medium"
+	SevHigh     Severity = "high"
+	SevCritical Severity = "critical"
+)
+
+// Rank gives sort order (higher = more severe).
+func (s Severity) Rank() int {
+	switch s {
+	case SevCritical:
+		return 5
+	case SevHigh:
+		return 4
+	case SevMedium:
+		return 3
+	case SevLow:
+		return 2
+	case SevInfo:
+		return 1
+	}
+	return 0
+}
+
+// Finding is a single result, always with a reproduction command.
+type Finding struct {
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Severity    Severity `json:"severity"`
+	Category    string   `json:"category"`
+	Target      string   `json:"target"`
+	URL         string   `json:"url"`
+	Evidence    string   `json:"evidence,omitempty"`
+	Repro       string   `json:"repro,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Tech        []string `json:"tech,omitempty"`
+	Source      string   `json:"source"` // "arah" | "nuclei"
+}
+
+// TechResult is a detected technology.
+type TechResult struct {
+	Name       string `json:"name"`
+	Category   string `json:"category"`
+	Evidence   string `json:"evidence,omitempty"`
+	Confidence int    `json:"confidence"`
+}
+
+// TLSInfo is a certificate summary.
+type TLSInfo struct {
+	Subject   string   `json:"subject,omitempty"`
+	Issuer    string   `json:"issuer,omitempty"`
+	NotBefore string   `json:"not_before,omitempty"`
+	NotAfter  string   `json:"not_after,omitempty"`
+	DNSNames  []string `json:"dns_names,omitempty"`
+}
+
+// Report is the full result of one ARAH run.
+type Report struct {
+	Tool       string       `json:"tool"`
+	Target     string       `json:"target"`
+	Host       string       `json:"host"`
+	StartedAt  time.Time    `json:"started_at"`
+	FinishedAt time.Time    `json:"finished_at"`
+	Status     int          `json:"status"`
+	Title      string       `json:"title,omitempty"`
+	Server     string       `json:"server,omitempty"`
+	PoweredBy  string       `json:"powered_by,omitempty"`
+	TLS        *TLSInfo     `json:"tls,omitempty"`
+	Tech       []TechResult `json:"tech"`
+	WAF        []string     `json:"waf,omitempty"`
+	Routes     []string     `json:"routes,omitempty"`
+	Robots     string       `json:"robots,omitempty"`
+	Sitemap    []string     `json:"sitemap,omitempty"`
+	Findings   []Finding    `json:"findings"`
+	Notes      []string     `json:"notes,omitempty"`
+}
