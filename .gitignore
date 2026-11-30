@@ -1,5 +1,7 @@
 /arah
 /arah-out/
+/out/
+/arah-project/
 *.test
 *.out
 .DS_Store

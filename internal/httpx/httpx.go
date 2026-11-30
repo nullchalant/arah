@@ -10,10 +10,18 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// reqCount tracks every HTTP attempt this process makes (UI telemetry only).
+var reqCount atomic.Int64
+
+// Requests returns the number of HTTP attempts made so far.
+func Requests() int64 { return reqCount.Load() }
 
 // Options configures the client (proxy, UA, throttling, retries…).
 type Options struct {
@@ -40,6 +48,7 @@ type Client struct {
 	cookie    string
 	headers   map[string]string
 	Proxy     string
+	throttles int
 }
 
 // New builds a Client from Options.
@@ -126,6 +135,66 @@ func (c *Client) InScope(rawurl string) bool {
 	return strings.ToLower(u.Hostname()) == c.scopeHost
 }
 
+// SlowDown widens the request gap after a WAF challenge or block. It is safe
+// to call from any goroutine and never narrows the gap back.
+func (c *Client) SlowDown() { c.backoff("") }
+
+// backoff multiplies the rate gap (capped at 2s) and, when Retry-After is
+// present, defers the next request by that amount (capped at 15s).
+func (c *Client) backoff(retryAfter string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.throttles++
+	if c.minGap < 2*time.Second {
+		c.minGap = c.minGap * 3 / 2
+		if c.minGap > 2*time.Second {
+			c.minGap = 2 * time.Second
+		}
+	}
+	if d := parseRetryAfter(retryAfter); d > 0 {
+		if d > 15*time.Second {
+			d = 15 * time.Second
+		}
+		if nxt := time.Now().Add(d); nxt.After(c.next) {
+			c.next = nxt
+		}
+	}
+}
+
+// Throttles returns how many responses triggered backoff.
+func (c *Client) Throttles() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.throttles
+}
+
+// MinGap returns the current inter-request gap (for diagnostics/tests).
+func (c *Client) MinGap() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.minGap
+}
+
+// parseRetryAfter accepts either delay-seconds or an HTTP-date.
+func parseRetryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if n, err := strconv.Atoi(v); err == nil {
+		if n < 0 {
+			return 0
+		}
+		return time.Duration(n) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
 func (c *Client) wait() {
 	c.mu.Lock()
 	now := time.Now()
@@ -157,6 +226,7 @@ func (c *Client) Do(method, rawurl string, headers map[string]string) (*Response
 			time.Sleep(backoff)
 		}
 		c.wait()
+		reqCount.Add(1)
 		req, err := http.NewRequest(method, rawurl, nil)
 		if err != nil {
 			return nil, err
@@ -181,6 +251,11 @@ func (c *Client) Do(method, rawurl string, headers map[string]string) (*Response
 		}
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
 		resp.Body.Close()
+		// WAF/rate-limit politeness: widen the gap and honour Retry-After.
+		if resp.StatusCode == 429 || resp.StatusCode == 503 ||
+			(resp.StatusCode == 403 && resp.Header.Get("Retry-After") != "") {
+			c.backoff(resp.Header.Get("Retry-After"))
+		}
 		return &Response{
 			Status:   resp.StatusCode,
 			Header:   resp.Header,

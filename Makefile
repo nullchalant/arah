@@ -1,6 +1,9 @@
 BINARY := arah
 
-.PHONY: build run clean vet fmt
+.PHONY: setup build run clean vet fmt
+
+setup:
+	./install.sh
 
 build:
 	go build -trimpath -ldflags "-s -w" -o $(BINARY) .

@@ -6,25 +6,78 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 
 	"arah/internal/httpx"
 	"arah/internal/model"
+	"arah/internal/ui"
+	"arah/internal/waf"
 	"arah/internal/wordlists"
 )
 
 // valFn validates a response; returns (hit, title, severity). Evidence is added by the caller.
 type valFn func(status int, body []byte, ct string) (bool, string, model.Severity)
 
-var envLine = regexp.MustCompile(`(?m)^[A-Za-z_][A-Za-z0-9_]*\s*=`)
+var (
+	envLine    = regexp.MustCompile(`(?m)^[A-Za-z_][A-Za-z0-9_]*\s*=`)
+	htpasswdRe = regexp.MustCompile(`(?m)^[^:\s#]+:(\$apr1\$|\$2[aby]\$|\{SHA\}|[A-Za-z0-9./]{13}\s*$)`)
+)
+
+// Input is everything the active checks need from the recon pass.
+type Input struct {
+	Base      string
+	UA        string
+	Headers   http.Header
+	Tech      []model.TechResult
+	Extra     []string // user-supplied probe paths (-wordlist)
+	Robots    string
+	Sitemap   []string
+	MaxProbes int // 0 = 120
+	UI        *ui.UI
+}
 
 // Run executes the authorized active checks and returns findings + interesting reachable paths.
-func Run(c *httpx.Client, base, ua string, hdr http.Header, techs []model.TechResult) ([]model.Finding, []string) {
+func Run(c *httpx.Client, in Input) ([]model.Finding, []string) {
+	base, ua, u := in.Base, in.UA, in.UI
+
+	u.Phase("ACTIVE CHECKS", "headers · cookies · CORS · methods · words + robots")
+
 	var findings []model.Finding
-	findings = append(findings, headerAudit(hdr, base, ua)...)
-	findings = append(findings, corsCheck(c, base, ua)...)
-	findings = append(findings, optionsCheck(c, base, ua)...)
+	emit := func(fs []model.Finding) {
+		findings = append(findings, fs...)
+		for _, f := range fs {
+			u.Hit(f.Severity, f.Title, f.URL)
+		}
+	}
+
+	if h := headerAudit(in.Headers, base, ua); len(h) == 0 {
+		u.OK("security headers: nothing missing")
+	} else {
+		emit(h)
+	}
+	if sigs := headerSignals(in.Headers, base, ua); len(sigs) > 0 {
+		emit(sigs)
+	}
+	if ck := cookieAudit(in.Headers, base, ua); len(ck) > 0 {
+		emit(ck)
+	} else if len(in.Headers.Values("Set-Cookie")) > 0 {
+		u.OK("cookies: session flags present")
+	} else {
+		u.Info("cookies: none set on root")
+	}
+	if cfs := corsCheck(c, base, ua); len(cfs) == 0 {
+		u.Info("CORS: no permissive policy observed")
+	} else {
+		emit(cfs)
+	}
+	if ofs := optionsCheck(c, base, ua); len(ofs) == 0 {
+		u.Info("OPTIONS: no Allow header advertised")
+	} else {
+		emit(ofs)
+	}
 
 	var reachable []string
 	seenR := map[string]bool{}
@@ -35,20 +88,45 @@ func Run(c *httpx.Client, base, ua string, hdr http.Header, techs []model.TechRe
 		}
 	}
 
-	paths := wordlists.ForTech(techs)
-	if len(paths) > 90 {
-		paths = paths[:90]
+	rp := robotsPaths(in.Robots, in.Sitemap)
+	paths := buildProbes(in.Tech, in.Extra, rp, in.MaxProbes)
+	if len(rp) > 0 {
+		u.Info("robots/sitemap: %d path(s) merged → %d probes total", len(rp), len(paths))
 	}
-	for _, p := range paths {
+	u.Info("probing %d path(s) selected for the detected stack", len(paths))
+
+	blocked := 0
+	warned := map[string]bool{}
+	for i, p := range paths {
+		u.Bar(i, len(paths), p)
 		url := base + p
 		resp, err := c.Get(url)
 		if err != nil {
 			continue
 		}
+		// WAF-awareness: never validate masked responses, back off instead.
+		sig := waf.Detect(resp.Status, resp.Header, resp.Body)
+		if sig.Masked() || resp.Status == 429 || resp.Status == 503 {
+			blocked++
+			c.SlowDown()
+			key := sig.Vendor
+			if key == "" {
+				key = fmt.Sprintf("status %d", resp.Status)
+			}
+			if !warned[key] {
+				warned[key] = true
+				who := sig.Vendor
+				if who == "" {
+					who = "waf/rate-limit"
+				}
+				u.Warn("%s challenge/block on %s — backing off, results may be masked", who, p)
+			}
+			continue
+		}
 		ct := resp.Header.Get("Content-Type")
 		if v := validatorFor(p); v != nil {
 			if ok, title, sev := v(resp.Status, resp.Body, ct); ok {
-				findings = append(findings, model.Finding{
+				f := model.Finding{
 					ID:       slug(p),
 					Title:    title,
 					Severity: sev,
@@ -58,7 +136,9 @@ func Run(c *httpx.Client, base, ua string, hdr http.Header, techs []model.TechRe
 					Evidence: snippet(resp.Body),
 					Repro:    curlRepro(ua, url),
 					Source:   "arah",
-				})
+				}
+				findings = append(findings, f)
+				u.Hit(f.Severity, f.Title, f.URL)
 			}
 		} else if resp.Status == 401 || resp.Status == 403 || resp.Status == 405 {
 			addR(fmt.Sprintf("%d %s", resp.Status, p))
@@ -66,7 +146,103 @@ func Run(c *httpx.Client, base, ua string, hdr http.Header, techs []model.TechRe
 			addR(fmt.Sprintf("200 %s (%s)", p, ct))
 		}
 	}
+	u.Bar(len(paths), len(paths), "complete")
+	if blocked > 0 {
+		u.Warn("%d response(s) blocked/challenged — verify exposures manually via proxy", blocked)
+	}
+	u.OK("probes complete · %d hit(s) · %d reachable path(s)", len(findings), len(reachable))
 	return findings, reachable
+}
+
+// robotsPaths turns robots.txt Allow/Disallow entries + sitemap URLs into
+// same-host probe paths. Wildcards are truncated; result is capped.
+func robotsPaths(robots string, sitemap []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || !strings.HasPrefix(p, "/") || strings.ContainsAny(p, " \t") {
+			return
+		}
+		if i := strings.IndexAny(p, "*$"); i >= 0 {
+			p = p[:i]
+		}
+		p = strings.TrimRight(p, "$")
+		if p == "" || p == "/" || len(p) > 120 {
+			return
+		}
+		key := strings.ToLower(p)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, p)
+	}
+	for _, line := range strings.Split(robots, "\n") {
+		line = strings.TrimSpace(line)
+		i := strings.Index(line, ":")
+		if i <= 0 {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(line[:i])) {
+		case "disallow", "allow":
+			add(strings.TrimSpace(line[i+1:]))
+		}
+	}
+	for _, s := range sitemap {
+		if u, err := url.Parse(strings.TrimSpace(s)); err == nil && u.Path != "" {
+			add(u.Path)
+		}
+	}
+	if len(out) > 30 {
+		out = out[:30]
+	}
+	return out
+}
+
+// buildProbes merges built-in tech paths, robots paths and user wordlists.
+// Priority: built-ins (≤90) → robots/sitemap → user list; total capped at max
+// (default 120) so site-advertised paths are never starved by a big wordlist.
+func buildProbes(techs []model.TechResult, extra, robots []string, max int) []string {
+	if max <= 0 {
+		max = 120
+	}
+	builtinCap := 90
+	if builtinCap > max {
+		builtinCap = max
+	}
+	paths := wordlists.ForTech(techs)
+	if len(paths) > builtinCap {
+		paths = paths[:builtinCap]
+	}
+	if len(robots) > 0 {
+		paths = mergePaths(paths, robots, max)
+	}
+	if len(extra) > 0 {
+		paths = mergePaths(paths, extra, max)
+	}
+	return paths
+}
+
+// mergePaths appends extra paths to base, de-duplicating and capping the total.
+func mergePaths(base, extra []string, max int) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	seen := map[string]bool{}
+	add := func(p string) {
+		key := strings.ToLower(p)
+		if seen[key] || len(out) >= max {
+			return
+		}
+		seen[key] = true
+		out = append(out, p)
+	}
+	for _, p := range base {
+		add(p)
+	}
+	for _, p := range extra {
+		add(p)
+	}
+	return out
 }
 
 // ---- generic checks ----
@@ -118,6 +294,122 @@ func corsCheck(c *httpx.Client, base, ua string) []model.Finding {
 	}}
 }
 
+// headerSignals flags uncommon headers that often leak backend, debug or auth state.
+func headerSignals(h http.Header, base, ua string) []model.Finding {
+	var hits []string
+	for name, vals := range h {
+		l := strings.ToLower(name)
+		if !interestingHeader(l) {
+			continue
+		}
+		v := ""
+		if len(vals) > 0 {
+			v = vals[0]
+		}
+		if len(v) > 120 {
+			v = v[:120] + "…"
+		}
+		hits = append(hits, name+": "+v)
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	sort.Strings(hits)
+	return []model.Finding{{
+		ID: "header-signals", Title: "Uncommon headers observed", Severity: model.SevInfo,
+		Category: "fingerprint", Target: base, URL: base,
+		Evidence:    strings.Join(hits, "\n"),
+		Repro:       fmt.Sprintf("curl -sSI -A '%s' '%s'", ua, base),
+		Description: "Rare headers can leak backend, debug or auth state; review manually.",
+		Source:      "arah",
+	}}
+}
+
+func interestingHeader(l string) bool {
+	switch l {
+	case "logged-in-user", "x-debug-token", "x-debug-token-link", "x-backend-server",
+		"x-application-context", "x-instance-id", "x-server-name", "x-forwarded-server",
+		"server-timing", "x-real-ip", "x-original-url", "x-rewrite-url":
+		return true
+	}
+	return strings.HasPrefix(l, "x-debug-") ||
+		strings.HasPrefix(l, "x-envoy-") ||
+		strings.HasPrefix(l, "x-backend-")
+}
+
+// cookieAudit reviews session cookie flags (Secure/HttpOnly/SameSite).
+func cookieAudit(h http.Header, base, ua string) []model.Finding {
+	scs := h.Values("Set-Cookie")
+	if len(scs) == 0 {
+		return nil
+	}
+	https := strings.HasPrefix(strings.ToLower(base), "https://")
+	var issues []string
+	sev := model.SevInfo
+	for _, sc := range scs {
+		parts := strings.Split(sc, ";")
+		pair := strings.TrimSpace(parts[0])
+		eq := strings.Index(pair, "=")
+		if eq <= 0 {
+			continue
+		}
+		name := strings.TrimSpace(pair[:eq])
+		if !sessionish(name) {
+			continue
+		}
+		attrs := map[string]bool{}
+		for _, p := range parts[1:] {
+			tok := strings.ToLower(strings.TrimSpace(p))
+			if i := strings.Index(tok, "="); i >= 0 {
+				tok = tok[:i]
+			}
+			if tok != "" {
+				attrs[tok] = true
+			}
+		}
+		var miss []string
+		if https && !attrs["secure"] {
+			miss = append(miss, "Secure")
+		}
+		if !attrs["httponly"] {
+			miss = append(miss, "HttpOnly")
+		}
+		if !attrs["samesite"] {
+			miss = append(miss, "SameSite")
+		}
+		if len(miss) == 0 {
+			continue
+		}
+		issues = append(issues, name+": missing "+strings.Join(miss, ", "))
+		for _, m := range miss {
+			if m == "Secure" || m == "HttpOnly" {
+				sev = model.SevLow
+			}
+		}
+	}
+	if len(issues) == 0 {
+		return nil
+	}
+	return []model.Finding{{
+		ID: "cookie-flags", Title: "Session cookie flags review", Severity: sev,
+		Category: "misconfig", Target: base, URL: base,
+		Evidence:    strings.Join(issues, "\n"),
+		Repro:       fmt.Sprintf("curl -sSI -A '%s' '%s'", ua, base),
+		Description: "Session cookies should be Secure (HTTPS), HttpOnly and SameSite.",
+		Source:      "arah",
+	}}
+}
+
+func sessionish(name string) bool {
+	l := strings.ToLower(name)
+	for _, k := range []string{"sess", "sid", "token", "auth", "jwt", "remember", "login"} {
+		if strings.Contains(l, k) {
+			return true
+		}
+	}
+	return false
+}
+
 func optionsCheck(c *httpx.Client, base, ua string) []model.Finding {
 	resp, err := c.Do("OPTIONS", base, nil)
 	if err != nil {
@@ -153,6 +445,14 @@ func validatorFor(path string) valFn {
 		return jsonManifestVal
 	case strings.HasSuffix(l, ".ds_store"):
 		return dsStoreVal
+	case strings.HasSuffix(l, ".htpasswd"):
+		return htpasswdVal
+	case strings.HasSuffix(l, ".npmrc"):
+		return npmrcVal
+	case strings.HasSuffix(l, ".idea/workspace.xml"):
+		return ideaVal
+	case strings.HasSuffix(l, ".hg/requires"):
+		return hgRequiresVal
 	case strings.HasSuffix(l, ".zip"):
 		return zipVal
 	case strings.Contains(l, "phpinfo") || strings.HasSuffix(l, "info.php"):
@@ -186,7 +486,84 @@ func validatorFor(path string) valFn {
 	case strings.Contains(l, "telescope") || strings.Contains(l, "horizon"):
 		return telescopeVal
 	}
+	if !hasExtension(path) {
+		return dirListVal
+	}
 	return nil
+}
+
+// hasExtension reports whether the final path segment looks like a file.
+func hasExtension(p string) bool {
+	base := p
+	if i := strings.LastIndexAny(base, "/?#"); i >= 0 {
+		base = base[i+1:]
+	}
+	return strings.Contains(base, ".")
+}
+
+// dirListVal detects enabled directory listing / autoindex pages (CWE-548).
+func dirListVal(status int, body []byte, ct string) (bool, string, model.Severity) {
+	if status != 200 || len(body) == 0 {
+		return false, "", ""
+	}
+	lb := strings.ToLower(string(body))
+	for _, m := range []string{
+		"<title>index of /", "<h1>index of", "directory listing for",
+		"[parentdir]", "browsing directory", "<title>directory listing",
+	} {
+		if strings.Contains(lb, m) {
+			return true, "Directory listing enabled (CWE-548)", model.SevMedium
+		}
+	}
+	return false, "", ""
+}
+
+func htpasswdVal(status int, body []byte, ct string) (bool, string, model.Severity) {
+	if status != 200 || len(body) == 0 {
+		return false, "", ""
+	}
+	if strings.Contains(strings.ToLower(string(body)), "<html") {
+		return false, "", ""
+	}
+	if htpasswdRe.Match(body) {
+		return true, "Exposed .htpasswd (credentials)", model.SevHigh
+	}
+	return false, "", ""
+}
+
+func npmrcVal(status int, body []byte, ct string) (bool, string, model.Severity) {
+	if status != 200 || len(body) == 0 {
+		return false, "", ""
+	}
+	lb := strings.ToLower(string(body))
+	if strings.Contains(lb, "<html") {
+		return false, "", ""
+	}
+	if strings.Contains(lb, "_authtoken") || strings.Contains(lb, "//registry") {
+		return true, "Exposed .npmrc (registry credentials)", model.SevHigh
+	}
+	if strings.Contains(lb, "registry=") {
+		return true, "Exposed .npmrc", model.SevLow
+	}
+	return false, "", ""
+}
+
+func ideaVal(status int, body []byte, ct string) (bool, string, model.Severity) {
+	if status == 200 && strings.Contains(strings.ToLower(string(body)), "<project version") {
+		return true, "Exposed JetBrains .idea/workspace.xml", model.SevMedium
+	}
+	return false, "", ""
+}
+
+func hgRequiresVal(status int, body []byte, ct string) (bool, string, model.Severity) {
+	if status != 200 {
+		return false, "", ""
+	}
+	lb := strings.ToLower(string(body))
+	if strings.Contains(lb, "revlogv1") || strings.Contains(lb, "dotencode") || strings.Contains(lb, "fncache") {
+		return true, "Exposed Mercurial .hg/requires", model.SevMedium
+	}
+	return false, "", ""
 }
 
 func envVal(status int, body []byte, ct string) (bool, string, model.Severity) {

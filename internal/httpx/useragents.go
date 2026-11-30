@@ -1,6 +1,11 @@
 package httpx
 
-import "math/rand"
+import (
+	"fmt"
+	"math/rand"
+	"os"
+	"strings"
+)
 
 // UserAgents is ARAH's built-in pool of realistic browser UAs for -ua-random.
 var UserAgents = []string{
@@ -21,4 +26,39 @@ var UserAgents = []string{
 // RandomUA returns a random User-Agent from the pool.
 func RandomUA() string {
 	return UserAgents[rand.Intn(len(UserAgents))]
+}
+
+// RandomFrom returns a random entry from list ("" when empty).
+func RandomFrom(list []string) string {
+	if len(list) == 0 {
+		return ""
+	}
+	return list[rand.Intn(len(list))]
+}
+
+// LoadUAFile reads a User-Agent list: one UA per line, '#' comments and
+// blank lines ignored, capped at 128 entries / 1 MiB.
+func LoadUAFile(path string) ([]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > 1<<20 {
+		return nil, fmt.Errorf("file too large (max 1 MiB)")
+	}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if len(line) > 512 {
+			continue
+		}
+		out = append(out, line)
+		if len(out) >= 128 {
+			break
+		}
+	}
+	return out, nil
 }

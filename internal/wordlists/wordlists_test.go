@@ -1,0 +1,69 @@
+package wordlists
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"arah/internal/model"
+)
+
+func writeTemp(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "words.txt")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoadFile(t *testing.T) {
+	p := writeTemp(t, `# comment
+/admin
+api/v1/users
+admin
+
+https://evil.example/x
+../etc/passwd
+//proto-relative.example
+/with space
+/.well-known/security.txt
+`)
+	got, err := LoadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/admin", "/api/v1/users", "/.well-known/security.txt"}
+	if len(got) != len(want) {
+		t.Fatalf("LoadFile = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("LoadFile[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestLoadFileMissing(t *testing.T) {
+	if _, err := LoadFile(filepath.Join(t.TempDir(), "nope.txt")); err == nil {
+		t.Fatal("expected error for missing file")
+	}
+}
+
+func TestForTechFrameworkLists(t *testing.T) {
+	got := ForTech([]model.TechResult{{Name: "Spring Boot"}, {Name: "Laravel"}, {Name: "Flask"}})
+	joined := strings.Join(got, ",")
+	for _, want := range []string{"/actuator/env", "/telescope", "/console"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("ForTech missing %q", want)
+		}
+	}
+	seen := map[string]bool{}
+	for _, p := range got {
+		if seen[p] {
+			t.Fatalf("duplicate path %q", p)
+		}
+		seen[p] = true
+	}
+}

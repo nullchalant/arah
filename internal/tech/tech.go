@@ -68,7 +68,15 @@ var Signatures = []Sig{
 	{Name: "Akamai", Category: "cdn", Headers: map[string]string{"server": "akamaighost"}, Confidence: 80},
 	{Name: "Varnish", Category: "cdn", Headers: map[string]string{"x-varnish": "*"}, Confidence: 70},
 	{Name: "F5 BIG-IP", Category: "waf", Cookies: []string{"bigipserver"}, Confidence: 75},
-	{Name: "AWS ALB", Category: "lb", Cookies: []string{"awsalb"}, Confidence: 70},
+	{Name: "AWS ALB", Category: "lb", Cookies: []string{"awsalb", "awsalbcors"}, Confidence: 70},
+	{Name: "AWS WAF", Category: "waf", Headers: map[string]string{"x-amzn-waf-action": "*"}, Confidence: 85},
+	{Name: "Sucuri", Category: "waf", Headers: map[string]string{"x-sucuri-id": "*"}, Cookies: []string{"sucuri_cloudproxy"}, Confidence: 85},
+	{Name: "Imperva Incapsula", Category: "waf", Headers: map[string]string{"x-cdn": "incapsula"}, Cookies: []string{"incap_ses", "visid_incap"}, Confidence: 85},
+	{Name: "Imperva", Category: "waf", Headers: map[string]string{"x-iinfo": "*"}, Confidence: 70},
+	{Name: "Azure Front Door", Category: "waf", Headers: map[string]string{"x-azure-ref": "*"}, Confidence: 75},
+	{Name: "DataDome", Category: "waf", Headers: map[string]string{"x-datadome": "*"}, Cookies: []string{"datadome"}, Confidence: 85},
+	{Name: "Barracuda", Category: "waf", Cookies: []string{"barra_counter_session"}, Confidence: 75},
+	{Name: "FortiWeb", Category: "waf", Cookies: []string{"fortiweb"}, Confidence: 75},
 
 	// ---- languages ----
 	{Name: "PHP", Category: "language", Headers: map[string]string{"x-powered-by": "php"}, Cookies: []string{"phpsessid"}, Confidence: 80},
@@ -94,6 +102,11 @@ var Signatures = []Sig{
 	{Name: "Rails", Category: "framework", Headers: map[string]string{"x-runtime": "*"}, Cookies: []string{"_session_id", "_rails"}, Body: []string{"csrf-token"}, Confidence: 60},
 	{Name: "Spring Boot", Category: "framework", Body: []string{"whitelabel error page"}, Confidence: 70},
 	{Name: "CodeIgniter", Category: "framework", Cookies: []string{"ci_session"}, Confidence: 70},
+	{Name: "Symfony", Category: "framework", Headers: map[string]string{"x-debug-token": "*"}, Confidence: 70},
+	{Name: "Flask", Category: "framework", Headers: map[string]string{"server": "werkzeug"}, Confidence: 85},
+	{Name: "FastAPI", Category: "framework", Headers: map[string]string{"server": "uvicorn"}, Confidence: 85},
+	{Name: "Magento", Category: "cms", Cookies: []string{"frontend", "adminhtml"}, Body: []string{"mage/", "mage-init"}, Confidence: 65},
+	{Name: "Jenkins", Category: "app", Headers: map[string]string{"x-jenkins": "*"}, Confidence: 85},
 	{Name: "Tomcat", Category: "server", Body: []string{"apache tomcat"}, Confidence: 70},
 }
 

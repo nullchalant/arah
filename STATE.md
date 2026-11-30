@@ -1,7 +1,7 @@
 # ARAH — Developer STATE & Function Map
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
-Version: **v0.2.0** · Last updated: **2026-11-30**
+Version: **v0.4.1** · Last updated: **2026-11-30**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know
 > exactly *where* to add a function. **Update this file whenever you add/move a function.**
@@ -12,9 +12,15 @@ Version: **v0.2.0** · Last updated: **2026-11-30**
 ## 0. TL;DR status
 
 - Pure Go stdlib (no deps). Single binary. `go build` → `arah`.
-- Pipeline: `main → httpx → recon → tech → checks → nuclei(optional) → report`.
+- Pipeline: `main → httpx → recon → tech → checks → nuclei(optional) → report`, with a live
+  `internal/ui` renderer fed by every stage (phases, bar, streamed hits).
 - Guardrails: scope‑locked single host, global rate limit, GET‑only, retries, optional proxy, UA randomizer.
+- WAF-aware (v0.4): vendor fingerprint + challenge/block detection, polite auto-backoff (`Retry-After`),
+  masked responses never validated. **No bypass traffic — detection only.**
 - Verified: passive (example.com) + active vs local throwaway server (env HIGH / .git/config MED / composer LOW / headers INFO).
+  Live UI verified under a PTY (spinner, gradient bar, ETA, streamed hits, marquee during nuclei);
+  `-json` stdout verified valid; `go test ./...` green (nuclei parser, UI truncation, WAF detector,
+  robots paths, cookie/header signals, throttle backoff, dedupe, UA validation).
 
 ---
 
@@ -23,26 +29,36 @@ Version: **v0.2.0** · Last updated: **2026-11-30**
 | File | Responsibility | Change here when… |
 |------|----------------|-------------------|
 | `main.go` | CLI flags, orchestration, summary/JSON output | adding a flag, wiring new modules |
+| `install.sh` | One-command setup: Go check/bootstrap, nuclei + templates, optional httpx, build, `--bin-dir` | installer flags / dependency list |
 | `internal/model/model.go` | Shared types (`Report`, `Finding`, `TechResult`, `TLSInfo`, `Severity`) | adding a field to the report/finding |
-| `internal/httpx/httpx.go` | Scope‑locked, rate‑limited HTTP engine (`Options`, `Client`, `Do`) | request behavior, retries, proxy wiring |
+| `internal/httpx/httpx.go` | Scope‑locked, rate‑limited HTTP engine (`Options`, `Client`, `Do`); `Requests()` counter | request behavior, retries, proxy wiring |
 | `internal/httpx/socks5.go` | Minimal SOCKS5 dialer (RFC 1928/1929) | socks auth/edge cases |
 | `internal/httpx/useragents.go` | Browser UA pool + `RandomUA()` | adding UAs |
 | `internal/recon/recon.go` | Root fetch, title, routes, robots/sitemap, TLS | new passive recon signal |
 | `internal/tech/tech.go` | Signature DB + `Detect()` | new tech signature |
 | `internal/wordlists/wordlists.go` | Generic + per‑tech path lists | new probe paths |
 | `internal/checks/checks.go` | Own detection checks → Findings + repro | new vulnerability check |
-| `internal/nuclei/nuclei.go` | Hybrid: run real nuclei, parse JSONL | nuclei flags / tag mapping |
+| `internal/nuclei/nuclei.go` | Hybrid: run real nuclei, stream JSONL findings + stats | nuclei flags / tag mapping / stats parsing |
+| `internal/waf/waf.go` | WAF vendor fingerprint + block/challenge detection | new vendor or block-page marker |
 | `internal/report/report.go` | `report.md`, `report.json`, `evidence/` | output format |
+| `internal/ui/ui.go` | Live console: banner, phases, spinner, gradient bar, log lines, summary | new UI element / colours / layout |
+| `internal/ui/width_unix.go` | `TIOCGWINSZ` terminal width (linux/darwin/BSD) | width detection |
+| `internal/ui/width_other.go` | `COLUMNS` fallback for other OSes | width detection |
 
 ---
 
 ## 2. Symbol map (grep‑friendly)
 
 ### `main.go`
-- `main()` — flags → UA resolve → `httpx.New` → `recon.Run` → (`checks.Run` if `-authorized`) → (`nuclei.Run` if available) → `report.Write` → print.
+- `main()` — flags → `ui.New` → UA resolve (`-ua` > `-ua-file` > `-ua-random` > default) → load
+  `-wordlist` files → `httpx.New` (+ `SetPhases`) → `ui.Banner` → `recon.Run` →
+  (`checks.Run` if `-authorized`) → (`nuclei.Run` if available) → dedupe/WAF notes → phase REPORT →
+  `report.Write` → `ui.Finish` → summary / JSON / silent.
 - `normalize(t string) (base, host string, err error)` — scheme default, strip to `scheme://host`.
 - `wafFromTech(techs []model.TechResult) []string` — cdn/waf/lb names.
-- `maskProxy(p string) string`, `printBanner(...)`, `printSummary(...)`, `sanitizeHost(h string) string`.
+- `uaLooksMalformed(ua string) bool` — catches `-ua=true`-style mistakes (warning only).
+- `dedupeFindings(fs []model.Finding) ([]model.Finding, int)` — URL+title de-dup, keeps the more severe.
+- `maskProxy(p string) string`, `sanitizeHost(h string) string`.
 - consts: `version, name, expanded, author, defaultUA`.
 
 ### `internal/model`
@@ -55,14 +71,19 @@ Version: **v0.2.0** · Last updated: **2026-11-30**
 ### `internal/httpx`
 - `Options{PerSec,UA,ScopeHost,Timeout,Retries,Proxy,Insecure,Cookie,Headers}`.
 - `New(o Options) (*Client, error)` — builds transport, applies proxy (http/https native, socks5 via dialer), sets `CheckRedirect` (stops off‑host), rate gap.
-- `Client` fields: `hc,ua,minGap,mu,next,scopeHost,retries,cookie,headers,Proxy`.
-- `(c) InScope(rawurl) bool` · `(c) wait()` (rate limiter) · `(c) Get(rawurl)` · `(c) Do(method, rawurl, headers) (*Response,error)` (retries + backoff).
+- `Client` fields: `hc,ua,minGap,mu,next,scopeHost,retries,cookie,headers,Proxy,throttles`.
+- `(c) InScope(rawurl) bool` · `(c) wait()` (rate limiter) · `(c) Get(rawurl)` · `(c) Do(method, rawurl, headers) (*Response,error)` (retries + polite backoff).
+- `(c) SlowDown()`, `(c) backoff(retryAfter)` — gap ×1.5 (cap 2 s), `Retry-After` deferral (cap 15 s),
+  called automatically on 429/503 (and 403 with `Retry-After`). `Throttles() int`, `MinGap() time.Duration`,
+  `parseRetryAfter(v) time.Duration`.
 - `socks5Dialer{addr,user,pass}` · `DialContext(ctx,network,addr)` · `handshake(conn,target)`.
-- `UserAgents []string` · `RandomUA() string`.
+- `UserAgents []string` · `RandomUA() string` · `RandomFrom(list []string) string` ·
+  `LoadUAFile(path) ([]string,error)` (one UA/line, `#` comments, 1 MiB / 128 cap).
 
 ### `internal/recon`
 - `Info{Status,Title,Server,PoweredBy,Headers,Body,Tech,Routes,Robots,Sitemap,TLS,Notes}`.
-- `Run(c *httpx.Client, base string) *Info`.
+- `Run(c *httpx.Client, base string, u *ui.UI) *Info` — emits phases `RECON` + `FINGERPRINT` and logs each step;
+  calls `waf.Detect` on the root response and notes a challenge/block page.
 - helpers: `extractRoutes(base, body) []string`, `tlsInfo(base) *model.TLSInfo`.
 - regexes: `titleRe, linkRe, locRe, spaceRe`.
 
@@ -72,23 +93,65 @@ Version: **v0.2.0** · Last updated: **2026-11-30**
 - `Detect(h http.Header, body []byte, setCookies []string) []model.TechResult`.
 
 ### `internal/wordlists`
-- `Generic []string` · `ByTech map[string][]string` (keys = lowercase tech keyword).
-- `ForTech(techs []model.TechResult) []string`.
+- `Generic []string` — 28 generic paths (config/VCS/IDE/credential leftovers).
+- `ByTech map[string][]string` — per-framework sets: wordpress, joomla, drupal, laravel, spring,
+  django, rails, next.js/nextjs, nuxt, gatsby, vue, react, angular, php, express, magento, symfony,
+  flask, fastapi, codeigniter, tomcat, jenkins (keys = lowercase tech keyword).
+- `ForTech(techs []model.TechResult) []string` — Generic + matching tech lists, de-duplicated.
+- `LoadFile(path) ([]string,error)` — user probe paths from `-wordlist`: `#` comments, bare names
+  normalized to `/name` (SecLists-ready), URLs/traversal/spaces skipped, 2 MiB / 5000 cap.
+- Tests: `wordlists_test.go` (loader, framework lists).
 
 ### `internal/checks`
+- `type Input{Base,UA,Headers,Tech,Extra,Robots,Sitemap,MaxProbes,UI}` — everything the checks need
+  from recon; `Extra` = user paths from `-wordlist`, `MaxProbes` = `-max-probes` (0 → 120).
 - `type valFn func(status int, body []byte, ct string) (bool, string, model.Severity)`.
-- `Run(c *httpx.Client, base, ua string, hdr http.Header, techs []model.TechResult) ([]model.Finding, []string)`.
-- generic: `headerAudit`, `corsCheck`, `optionsCheck`.
-- dispatch: `validatorFor(path string) valFn`  ← **switch that maps path → validator**.
+- `Run(c *httpx.Client, in Input) ([]model.Finding, []string)`
+  — phase `ACTIVE CHECKS`; `u.Bar(i,total,path)` per probe; `u.Hit(...)` streams each finding;
+  WAF challenge/block responses are skipped (never validated) and trigger `c.SlowDown()`.
+- generic: `headerAudit`, `headerSignals` (uncommon headers), `cookieAudit` (session flags),
+  `corsCheck`, `optionsCheck`.
+- dispatch: `validatorFor(path string) valFn`  ← **switch that maps path → validator**;
+  extensionless paths fall back to `dirListVal` (`hasExtension`).
 - validators: `envVal, gitCfgVal, gitHeadVal, jsonManifestVal, jsonPackagesVal, dsStoreVal, zipVal,
   phpinfoVal, serverStatusVal, swaggerVal, secTxtVal, wpUsersVal, actuatorEnvVal, actuatorVal,
-  webConfigVal, appSettingsVal, traceVal, dockerfileVal, composeVal, procfileVal, tomcatVal, telescopeVal`.
-- helpers: `snippet`, `curlRepro`, `slug`.
+  webConfigVal, appSettingsVal, traceVal, dockerfileVal, composeVal, procfileVal, tomcatVal,
+  telescopeVal, dirListVal, htpasswdVal, npmrcVal, ideaVal, hgRequiresVal`.
+- paths: `buildProbes(techs, extra, robots, max)` — built-ins ≤90, then robots/sitemap, then user
+  list, all capped by `max` (default 120); `robotsPaths(robots, sitemap)` (Disallow/Allow + sitemap
+  paths, cap 30), `mergePaths(base, extra, max)` (dedupe, cap).
+- helpers: `sessionish`, `interestingHeader`, `hasExtension`, `snippet`, `curlRepro`, `slug`.
+- Tests: `checks_test.go` (robots, probe caps, dir listing, cookie/header signals, validator fallback).
 
 ### `internal/nuclei`
 - `Options{Rate,Threads,Severity,Proxy,RandomAgent,UA,Cookie}`.
-- `Available() bool` · `tagsFor(techs) []string` · `Run(target, techs, o Options) ([]model.Finding,error)`.
-- JSONL struct: `njson`.
+- `Available() bool` · `tagsFor(techs) []string`.
+- `Run(target string, techs []model.TechResult, o Options, u *ui.UI) ([]model.Finding,error)` — phase `NUCLEI`;
+  streams stdout/stderr line-by-line via `cmd.StdoutPipe`/`StderrPipe` and a `sync.WaitGroup`.
+- `parseFinding(line,target) (model.Finding,bool)` — JSONL result → Finding; **stats lines and empty
+  template IDs return false**.
+- `parseStats(line) (cur,total int, matched string, ok bool)` — nuclei stats JSON (`requests/total/matched`)
+  → progress bar label `nuclei · N matched`.
+- structs: `njson` (finding), `nstats` (stats).
+- regexes: `templatesRe, statsRe, matchedRe, tsRe` (stderr log filter).
+- Tests: `nuclei_test.go` (stats must never become a finding).
+
+### `internal/ui`
+- `Config{Enabled,Color,Animated,Out}` · `New(cfg) *UI` · `IsTTY(w) bool`.
+- `(u) SetPhases(n)`, `Phase(name,desc)` (auto‑closes previous with duration/hits), `Bar(cur,total,label)`
+  (total≤0 = marquee), `Hit(sev,title,url)`, `Info/OK/Warn/Err`, `Banner(Banner)`, `Summary(rep,md,json)`, `Finish()`.
+- internals: 90 ms `loop()` spinner/ticker, `statusSegs()` (spinner, phase, gradient bar, %, count, hits,
+  req, rps, elapsed, ETA, current path), `drawLocked()` (`\r`+`\x1b[K` repaint), `render(segs,max)`
+  (ANSI‑aware truncation), `boxLocked(rows,w)`, `gradColor(t)`, `plainBar(pct)`, `clip`, `fmtDur`.
+- colour: xterm‑256, severity map `sevColor`; phase palette `phasePalette`; falls back to plain text when
+  not a TTY or `NO_COLOR`/`-no-color`.
+
+### `internal/waf`
+- `Signal{Vendor,Blocked,Challenge,Status,Evidence}` · `(Signal) Masked() bool`.
+- `Detect(status int, h http.Header, body []byte) Signal` — vendor from headers/cookies
+  (`vendors` table), then body markers (`challengeMarkers`, `blockMarkers`), first 256 KiB only.
+- `matchVendor`, `appendEvidence`.
+- Tests: `waf_test.go` (CF challenge, Incapsula/F5 block, benign page, plain 403, vendor-only cookie).
 
 ### `internal/report`
 - `Write(outdir string, rep model.Report) (mdPath, jsonPath string, err error)`.
@@ -102,16 +165,25 @@ Version: **v0.2.0** · Last updated: **2026-11-30**
 main.main
   ├─ normalize(-u) ────────────────► base, host
   ├─ httpx.New(Options{...proxy,UA,rate...}) ► *Client  (scope=host, rate gap, retries)
-  ├─ recon.Run(client, base) ► Info{headers,body,tech,routes,robots,sitemap,tls}
-  │     └─ tech.Detect(headers, body, Set-Cookie) ► []TechResult
-  ├─ [if -authorized] checks.Run(client, base, ua, headers, tech)
-  │     ├─ headerAudit / corsCheck / optionsCheck
-  │     └─ for path in wordlists.ForTech(tech): GET path → validatorFor(path) → Finding
-  ├─ [if nuclei present] nuclei.Run(base, tech, opts) ► []Finding   (tags from tech)
-  └─ report.Write(outdir, Report) ► report.md + report.json + evidence/*.txt
+  ├─ ui.New(Config{Enabled,Color,Animated,Out}) ► *UI  (stdout; stderr when -json) → SetPhases/Banner
+  ├─ recon.Run(client, base, ui) ► Info{headers,body,tech,routes,robots,sitemap,tls}
+  │     ├─ Phase RECON → root GET → title + routes (+ waf.Detect on root)
+  │     ├─ Phase FINGERPRINT → tech.Detect(...) + robots/sitemap + TLS
+  │     └─ ui.Info/OK/Warn per step
+  ├─ [if -authorized] checks.Run(client, Input{...,Extra,Robots,Sitemap,UI})
+  │     ├─ Phase ACTIVE CHECKS → headerAudit/headerSignals/cookieAudit/cors/options → ui.Hit
+  │     └─ paths = buildProbes(tech, -wordlist, robots/sitemap) (caps 90/100/120)
+  │          per path: ui.Bar → GET → waf.Detect (masked ⇒ skip + SlowDown) → validatorFor → ui.Hit
+  ├─ [if nuclei present] nuclei.Run(base, tech, opts, ui)
+  │     └─ Phase NUCLEI → stream JSONL (ui.Hit) + stats JSON (ui.Bar)
+  ├─ dedupeFindings (URL+title) · WAF caveat + throttle notes
+  ├─ Phase REPORT → report.Write(outdir, Report) ► report.md + report.json + evidence/*.txt
+  └─ ui.Finish → ui.Summary (or JSON on stdout / silent)
 ```
 
 **Finding always carries a `Repro` (curl).** `Source` = `arah` | `nuclei`.
+UI is presentation only: every module still returns the same values; passing a disabled `*ui.UI`
+(`-silent`, or non‑TTY plain mode) makes all rendering a no‑op.
 
 ---
 
@@ -127,6 +199,10 @@ main.main
 2. `internal/checks/checks.go` → add a `case` in `validatorFor` by suffix, and implement a `valFn`.
    *No validator needed* if you only want it listed under "reachable" in Notes.
 3. Keep it GET‑only and add a precise `curl` repro (the caller builds it).
+
+**Ad-hoc paths (no rebuild)** — `-wordlist file.txt` (repeatable) adds paths to the probe list;
+`content` still comes from `validatorFor`, so existing validators apply to custom paths too
+(e.g. `/hidden/.env` → `envVal`).
 
 **A new CLI flag**
 1. `main.go` flag block → add `flag.*`.
@@ -187,7 +263,15 @@ grep -rn 'type .*struct' internal
 
 ## 6. Gotchas / invariants
 
-- **Only add a validator if the path is in wordlists** — `checks.Run` iterates `wordlists.ForTech`, not `validatorFor`. Path must be probed to be validated.
+- **Only add a validator if the path is in wordlists** — `checks.Run` iterates the merged probe list
+  (built-ins + `-wordlist` + robots), not `validatorFor`. Path must be probed to be validated.
+- **Probe budget is capped**: built-ins ≤90 → robots/sitemap ≤30 → `-wordlist` fills the rest;
+  total = `-max-probes` (default 120, clamped 10–1000). Robots paths are merged before custom lists
+  so site-advertised paths are never starved. De-dup is case-insensitive.
+- **Input files are bounded**: 2 MiB each, 5000 paths / 128 UAs max. Invalid lines are skipped;
+  an unreadable/empty file warns and falls back to defaults (UA: built-in default; paths: built-ins).
+- **UA precedence**: `-ua` > `-ua-file` > `-ua-random` > default. `-ua-file` picks one UA per run for a
+  consistent fingerprint (no per-request rotation).
 - **Scope lock**: any request whose host ≠ `-u` host is refused; off‑host redirects are not followed (`http.ErrUseLastResponse`). If you see `out of scope:`, check for a redirect host mismatch.
 - **GET only.** No POST/method fuzzing. Keep it that way for safety unless a check explicitly needs otherwise.
 - **Body cap 5 MB** (`io.LimitReader`) — large responses truncated (fine for detection).
@@ -196,13 +280,26 @@ grep -rn 'type .*struct' internal
 - **Proxy applies to nuclei too** — `-proxy` is forwarded as nuclei `-proxy`.
 - **nuclei is optional**: if not on PATH, hybrid is skipped (noted in report); ARAH still works.
 - **WAF/bot**: aggressive `-rate` can trip CDNs (Akamai/Cloudflare). Lower the rate; do **not** evade.
+- **Nuclei stats are JSON on stdout** when `-jsonl -stats` are combined. `parseFinding` rejects empty
+  `template-id`; keep that guard or stats lines become phantom findings (`nuclei-`, empty severity).
+  `parseStats` consumes them for the bar instead.
+- **Never `fmt.Print*` to stdout while the UI is animated** — it corrupts the live status line. Use
+  `u.Info/OK/Warn/Err/Hit/Bar` (all mutex‑guarded and safe from any goroutine). The report error path
+  is the one place that writes to stderr directly.
+- **UI truncation is ANSI‑aware** (`render` / `clip`): the status line is clipped to `width-1` so it
+  never wraps (wrapping breaks the `\r` repaint). Order matters — trailing segments (ETA, current path)
+  are the first to be dropped on narrow terminals.
+- **`-json` moves the UI to stderr** so stdout stays valid JSON; `-silent` disables the UI entirely.
+- **Width detection** uses `TIOCGWINSZ` (linux/darwin/BSD) with `COLUMNS` fallback; non‑TTY output
+  means `Animated=false` and coarse plain‑text progress lines only.
 
 ---
 
-## 7. Current flags (v0.2.0)
+## 7. Current flags (v0.4.1)
 
-`-u` `-authorized` `-rate` `-severity` `-nuclei` `-o` `-ua` `-ua-random` `-proxy` `-timeout`
-`-retries` `-header` `-cookie` `-insecure` `-threads` `-silent` `-json`
+`-u` `-authorized` `-rate` `-severity` `-nuclei` `-o` `-ua` `-ua-file` `-ua-random` `-wordlist`
+`-max-probes` `-proxy` `-timeout` `-retries` `-header` `-cookie` `-insecure` `-threads`
+`-silent` `-json` `-no-color`
 
 ---
 
@@ -228,3 +325,7 @@ grep -rn 'type .*struct' internal
 | 2026-11-30 | 0.1.0 | Initial Go skeleton: recon, tech‑detect, checks, nuclei hybrid, report. |
 | 2026-11-30 | 0.2.0 | Added `-ua/-ua-random/-proxy/-timeout/-retries/-header/-cookie/-insecure/-threads/-silent/-json`; SOCKS5 dialer; branding (ARAH, nullchalant). |
 | 2026-11-30 | 0.2.0 | Added this STATE.md dev map. |
+| 2026-11-30 | 0.3.0 | Live UI (`internal/ui`): banner, phase tracker, spinner, gradient bar + ETA/RPS/hits, streamed findings, summary; nuclei results/stats streamed line-by-line; `-no-color`; UI + nuclei-parser tests. |
+| 2026-11-30 | 0.4.0 | Robots/sitemap-driven probes, dir-listing validator, cookie/header signals, WAF-aware detection + polite backoff (`internal/waf`), finding dedupe, UA sanity check, repeatable `-wordlist`, `-ua-file`; new tests (WAF, robots, loaders, throttle, dedupe). |
+| 2026-11-30 | 0.4.1 | Added `install.sh` (fresh-clone setup: Go ≥1.21 check/optional bootstrap, nuclei install + template update, optional httpx, build, `--bin-dir`, `--dry-run`) and `make setup`. |
+| 2026-11-30 | 0.4.1 | Maintenance: framework wordlists expanded (23 keys / 22 frameworks incl. Symfony/Flask/FastAPI/Magento/Jenkins) + 5 new signatures; validators for `.htpasswd`/`.npmrc`/`.idea`/`.hg`; `-wordlist` accepts bare names (SecLists) + `-max-probes`; robots merged before custom lists. |
