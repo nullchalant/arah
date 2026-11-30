@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 //go:build !(linux || darwin || freebsd || netbsd || openbsd || dragonfly)
 
 package ui

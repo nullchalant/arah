@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 // Package model holds ARAH's shared data types.
 package model
 

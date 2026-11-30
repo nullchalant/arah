@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 // Package tech is ARAH's built-in technology fingerprinting engine.
 package tech
 
@@ -5,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"arah/internal/model"
+	"github.com/nullchalant/arah/internal/model"
 )
 
 // Sig is one detection signature. Headers values are lowercase substrings;

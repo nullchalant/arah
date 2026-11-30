@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 // Package recon does the passive fingerprint + route discovery pass.
 package recon
 
@@ -11,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"arah/internal/httpx"
-	"arah/internal/model"
-	"arah/internal/tech"
-	"arah/internal/ui"
-	"arah/internal/waf"
+	"github.com/nullchalant/arah/internal/httpx"
+	"github.com/nullchalant/arah/internal/model"
+	"github.com/nullchalant/arah/internal/tech"
+	"github.com/nullchalant/arah/internal/ui"
+	"github.com/nullchalant/arah/internal/waf"
 )
 
 var (

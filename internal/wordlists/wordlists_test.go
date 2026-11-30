@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 package wordlists
 
 import (
@@ -6,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"arah/internal/model"
+	"github.com/nullchalant/arah/internal/model"
 )
 
 func writeTemp(t *testing.T, content string) string {

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 // Package report writes ARAH's Markdown + JSON output and per-finding evidence.
 package report
 
@@ -10,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"arah/internal/model"
+	"github.com/nullchalant/arah/internal/model"
 )
 
 // Write persists report.md, report.json and evidence files under outdir.

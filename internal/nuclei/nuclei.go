@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 // Package nuclei is ARAH's optional hybrid layer: it shells out to the real
 // nuclei binary (never reimplements the engine) and normalises its JSONL.
 // Results and scan statistics are streamed to the UI while nuclei runs.
@@ -14,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"arah/internal/model"
-	"arah/internal/ui"
+	"github.com/nullchalant/arah/internal/model"
+	"github.com/nullchalant/arah/internal/ui"
 )
 
 var (

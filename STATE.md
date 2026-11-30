@@ -1,7 +1,7 @@
 # ARAH — Developer STATE & Function Map
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
-Version: **v0.4.1** · Last updated: **2026-11-30**
+Version: **v0.4.2** · Last updated: **2026-11-30**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know
 > exactly *where* to add a function. **Update this file whenever you add/move a function.**
@@ -12,6 +12,8 @@ Version: **v0.4.1** · Last updated: **2026-11-30**
 ## 0. TL;DR status
 
 - Pure Go stdlib (no deps). Single binary. `go build` → `arah`.
+- Canonical module path `github.com/nullchalant/arah`; every `.go` file carries a
+  copyright + `SPDX-License-Identifier: MIT` header; banner/report include author + repo URL.
 - Pipeline: `main → httpx → recon → tech → checks → nuclei(optional) → report`, with a live
   `internal/ui` renderer fed by every stage (phases, bar, streamed hits).
 - Guardrails: scope‑locked single host, global rate limit, GET‑only, retries, optional proxy, UA randomizer.
@@ -30,6 +32,7 @@ Version: **v0.4.1** · Last updated: **2026-11-30**
 |------|----------------|-------------------|
 | `main.go` | CLI flags, orchestration, summary/JSON output | adding a flag, wiring new modules |
 | `install.sh` | One-command setup: Go check/bootstrap, nuclei + templates, optional httpx, build, `--bin-dir` | installer flags / dependency list |
+| `docs/index.html` | Self-contained GitHub Pages landing page (+`.nojekyll`) | site content / version badge |
 | `internal/model/model.go` | Shared types (`Report`, `Finding`, `TechResult`, `TLSInfo`, `Severity`) | adding a field to the report/finding |
 | `internal/httpx/httpx.go` | Scope‑locked, rate‑limited HTTP engine (`Options`, `Client`, `Do`); `Requests()` counter | request behavior, retries, proxy wiring |
 | `internal/httpx/socks5.go` | Minimal SOCKS5 dialer (RFC 1928/1929) | socks auth/edge cases |
@@ -295,7 +298,7 @@ grep -rn 'type .*struct' internal
 
 ---
 
-## 7. Current flags (v0.4.1)
+## 7. Current flags (v0.4.2)
 
 `-u` `-authorized` `-rate` `-severity` `-nuclei` `-o` `-ua` `-ua-file` `-ua-random` `-wordlist`
 `-max-probes` `-proxy` `-timeout` `-retries` `-header` `-cookie` `-insecure` `-threads`
@@ -327,5 +330,6 @@ grep -rn 'type .*struct' internal
 | 2026-11-30 | 0.2.0 | Added this STATE.md dev map. |
 | 2026-11-30 | 0.3.0 | Live UI (`internal/ui`): banner, phase tracker, spinner, gradient bar + ETA/RPS/hits, streamed findings, summary; nuclei results/stats streamed line-by-line; `-no-color`; UI + nuclei-parser tests. |
 | 2026-11-30 | 0.4.0 | Robots/sitemap-driven probes, dir-listing validator, cookie/header signals, WAF-aware detection + polite backoff (`internal/waf`), finding dedupe, UA sanity check, repeatable `-wordlist`, `-ua-file`; new tests (WAF, robots, loaders, throttle, dedupe). |
+| 2026-11-30 | 0.4.2 | Branding/identity: module path `github.com/nullchalant/arah`, SPDX+© headers in all sources, author+repo URL in banner/report, README/CONTRIBUTING attribution guidance. |
 | 2026-11-30 | 0.4.1 | Added `install.sh` (fresh-clone setup: Go ≥1.21 check/optional bootstrap, nuclei install + template update, optional httpx, build, `--bin-dir`, `--dry-run`) and `make setup`. |
 | 2026-11-30 | 0.4.1 | Maintenance: framework wordlists expanded (23 keys / 22 frameworks incl. Symfony/Flask/FastAPI/Magento/Jenkins) + 5 new signatures; validators for `.htpasswd`/`.npmrc`/`.idea`/`.hg`; `-wordlist` accepts bare names (SecLists) + `-max-probes`; robots merged before custom lists. |

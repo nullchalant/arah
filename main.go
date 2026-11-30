@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 // ARAH — Adaptive Recon & Assessment Harness (created by nullchalant).
 //
 // Single-target recon, tech-detect, detection checks, PoC.
@@ -20,21 +23,22 @@ import (
 	"strings"
 	"time"
 
-	"arah/internal/checks"
-	"arah/internal/httpx"
-	"arah/internal/model"
-	"arah/internal/nuclei"
-	"arah/internal/recon"
-	"arah/internal/report"
-	"arah/internal/ui"
-	"arah/internal/wordlists"
+	"github.com/nullchalant/arah/internal/checks"
+	"github.com/nullchalant/arah/internal/httpx"
+	"github.com/nullchalant/arah/internal/model"
+	"github.com/nullchalant/arah/internal/nuclei"
+	"github.com/nullchalant/arah/internal/recon"
+	"github.com/nullchalant/arah/internal/report"
+	"github.com/nullchalant/arah/internal/ui"
+	"github.com/nullchalant/arah/internal/wordlists"
 )
 
 const (
-	version   = "0.4.1"
+	version   = "0.4.2"
 	name      = "ARAH"
 	expanded  = "Adaptive Recon & Assessment Harness"
 	author    = "nullchalant"
+	repo      = "github.com/nullchalant/arah"
 	defaultUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
@@ -166,6 +170,7 @@ func main() {
 			Version:    version,
 			Expanded:   expanded,
 			Author:     author,
+			Repo:       repo,
 			Target:     base,
 			Rate:       *rate,
 			Authorized: *authorized,
@@ -285,7 +290,7 @@ func main() {
 	})
 
 	rep := model.Report{
-		Tool:   name + " — " + expanded + " (v" + version + ", by " + author + ")",
+		Tool:   name + " — " + expanded + " (v" + version + ", by " + author + " · " + repo + ")",
 		Target: base, Host: host,
 		StartedAt: start, FinishedAt: time.Now(),
 		Status: info.Status, Title: info.Title, Server: info.Server, PoweredBy: info.PoweredBy,

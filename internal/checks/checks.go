@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 // Package checks runs ARAH's own safe, GET-only detection checks and
 // produces findings that each carry a copy-paste reproduction command.
 package checks
@@ -11,11 +14,11 @@ import (
 	"sort"
 	"strings"
 
-	"arah/internal/httpx"
-	"arah/internal/model"
-	"arah/internal/ui"
-	"arah/internal/waf"
-	"arah/internal/wordlists"
+	"github.com/nullchalant/arah/internal/httpx"
+	"github.com/nullchalant/arah/internal/model"
+	"github.com/nullchalant/arah/internal/ui"
+	"github.com/nullchalant/arah/internal/waf"
+	"github.com/nullchalant/arah/internal/wordlists"
 )
 
 // valFn validates a response; returns (hit, title, severity). Evidence is added by the caller.

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 // Package ui renders ARAH's live, sqlmap-inspired terminal progress:
 // phase headers, a streaming spinner + progress bar, tagged log lines and a
 // final summary. Everything degrades to plain text when the destination is
@@ -14,8 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"arah/internal/httpx"
-	"arah/internal/model"
+	"github.com/nullchalant/arah/internal/httpx"
+	"github.com/nullchalant/arah/internal/model"
 )
 
 // ---- palette (xterm-256) ----
@@ -50,6 +53,7 @@ type Banner struct {
 	Version    string
 	Expanded   string
 	Author     string
+	Repo       string
 	Target     string
 	Rate       int
 	Authorized bool
@@ -222,7 +226,11 @@ func (u *UI) Banner(b Banner) {
 	logoBot := "█▀█ █▀▄ █▀█ █▀█"
 	fmt.Fprintf(u.out, "\n  %s   %s\n", u.fg(logoTop, colorCyan), u.dim("v"+b.Version))
 	fmt.Fprintf(u.out, "  %s   %s\n", u.fg(logoBot, colorPurple), u.fg(b.Expanded, colorWhite))
-	fmt.Fprintf(u.out, "  %s   %s\n\n", strings.Repeat(" ", 11), u.dim("by "+b.Author))
+	byline := "by " + b.Author
+	if b.Repo != "" {
+		byline += " · " + b.Repo
+	}
+	fmt.Fprintf(u.out, "  %s   %s\n\n", strings.Repeat(" ", 11), u.dim(byline))
 
 	mode, modeCol := "PASSIVE · recon + fingerprint only", colorAmber
 	if b.Authorized {

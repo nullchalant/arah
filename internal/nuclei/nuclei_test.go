@@ -1,9 +1,12 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 package nuclei
 
 import (
 	"testing"
 
-	"arah/internal/model"
+	"github.com/nullchalant/arah/internal/model"
 )
 
 const statsLine = `{"duration":"0:00:02","errors":"0","hosts":"1","matched":"0","percent":"0","requests":"18","rps":"7","startedAt":"2026-11-30T07:45:34+08:00","templates":"2436","total":"3344"}`

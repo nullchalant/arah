@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 // Package waf fingerprints web application firewalls and detects block or
 // challenge pages, so callers can back off and flag results that may be
 // masked. It never generates bypass traffic — detection only.

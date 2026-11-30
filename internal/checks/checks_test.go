@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 package checks
 
 import (
@@ -6,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"arah/internal/model"
+	"github.com/nullchalant/arah/internal/model"
 )
 
 const sampleRobots = `# comment

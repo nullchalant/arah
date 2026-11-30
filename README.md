@@ -12,8 +12,32 @@ emits a Markdown + JSON report where **every finding carries a copy‑paste repr
 > ⚠️ Use only against systems you are **authorized** to test. ARAH is scope‑locked, rate‑limited
 > and **GET‑only** by default — but authorization is still your responsibility.
 
-> **Status:** feature‑frozen at **v0.4.0** (2026‑11‑30). Maintenance only — fixes, wordlist/signature
+> **Status:** feature‑frozen at **v0.4.2** (2026‑11‑30). Maintenance only — fixes, wordlist/signature
 > updates and docs. Keeping it small, fast and quiet is the point.
+
+## Author & canonical repository
+
+Created by **nullchalant** — canonical source: **https://github.com/nullchalant/arah**
+
+ARAH is MIT-licensed: you are free to fork, modify and redistribute it. The license requires
+keeping the copyright notice — in [`LICENSE`](LICENSE) and in the SPDX headers of every source
+file. If you publish a patched build, please keep the attribution and link back to the canonical
+repository. The **ARAH name and logo are not granted** by the MIT license.
+
+- Go module path: `github.com/nullchalant/arah` (imports in a fork still point at the origin).
+- Banner and generated reports carry: `vX.Y.Z, by nullchalant · github.com/nullchalant/arah`.
+- Attribution for redistributors: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Website
+
+A self-contained landing page lives in [`docs/index.html`](docs/index.html) and is
+GitHub-Pages-ready (no build step, no external assets):
+
+**Settings → Pages → Deploy from a branch → `main` / `/docs`**
+
+→ live at **https://nullchalant.github.io/arah/** once enabled.
+
+Update the version string in `docs/index.html` when releasing.
 
 ---
 
@@ -56,6 +80,10 @@ The installer:
 Without the script (or for plain builds):
 
 ```bash
+# install straight from GitHub (Go ≥ 1.21)
+go install github.com/nullchalant/arah@latest
+
+# or build the clone
 go build -trimpath -ldflags "-s -w" -o arah .   # or: make build
 # or: make setup   (runs install.sh)
 ```
@@ -203,6 +231,13 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
   as findings — ARAH backs off, honours `Retry-After`, and flags results as possibly masked.
 
 ---
+
+### v0.4.2 (identity / maintenance)
+
+- Canonical Go module path **`github.com/nullchalant/arah`** (imports point back to the origin).
+- **SPDX + copyright headers** in every source file (`SPDX-License-Identifier: MIT`).
+- Banner and generated reports include the author and canonical repo URL.
+- README + `CONTRIBUTING.md` attribution guidance (MIT requires keeping the notice; forks welcome).
 
 ### v0.4.1 (maintenance)
 

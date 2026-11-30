@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARAH — Adaptive Recon &amp; Assessment Harness</title>
+<meta name="description" content="ARAH is a fast, low-noise, single-host web assessment harness: recon → tech fingerprint → tech-selected checks → findings you can replay with curl. Go, stdlib-only, MIT.">
+<meta property="og:title" content="ARAH — Adaptive Recon &amp; Assessment Harness">
+<meta property="og:description" content="Fast, quiet, single-host assessment with proof. Recon → stack → verified findings with curl repros. Go, stdlib-only.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://nullchalant.github.io/arah/">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230b0e14'/%3E%3Ctext x='32' y='42' font-family='monospace' font-size='28' text-anchor='middle' fill='%235eead4'%3EA%3C/text%3E%3C/svg%3E">
+<style>
+  :root{
+    --bg:#0b0e14; --panel:#111722; --panel2:#0e141d; --line:#1e293b;
+    --text:#e2e8f0; --muted:#94a3b8; --dim:#64748b;
+    --cyan:#5eead4; --blue:#38bdf8; --purple:#a78bfa; --green:#4ade80;
+    --amber:#fbbf24; --red:#f87171;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.6}
+  a{color:var(--cyan);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:980px;margin:0 auto;padding:0 22px}
+  header{border-bottom:1px solid var(--line);background:rgba(11,14,20,.9);position:sticky;top:0;backdrop-filter:blur(6px)}
+  nav{display:flex;align-items:center;gap:22px;padding:14px 0;font-size:14px}
+  nav .brand{font-family:var(--mono);color:var(--cyan);font-weight:700;letter-spacing:.5px}
+  nav .spacer{flex:1}
+  nav a{color:var(--muted)}
+  nav a:hover{color:var(--text);text-decoration:none}
+  .hero{padding:72px 0 40px;text-align:center}
+  .logo{font-family:var(--mono);white-space:pre;color:var(--cyan);font-size:clamp(18px,4vw,30px);line-height:1.15;margin:0 0 6px}
+  .logo .l2{color:var(--purple)}
+  h1{font-size:clamp(30px,6vw,52px);margin:18px 0 8px;letter-spacing:-1px}
+  h1 .grad{background:linear-gradient(90deg,var(--cyan),var(--purple));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .tag{color:var(--muted);font-size:clamp(15px,2.4vw,19px);max-width:640px;margin:0 auto 22px}
+  .badges{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:0 0 26px;font-family:var(--mono);font-size:12px}
+  .badge{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:5px 12px;color:var(--muted)}
+  .badge b{color:var(--text)}
+  .cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+  .btn{display:inline-block;padding:11px 20px;border-radius:10px;font-weight:600;font-size:14px;border:1px solid transparent}
+  .btn.primary{background:linear-gradient(90deg,var(--cyan),var(--blue));color:#04121a}
+  .btn.primary:hover{text-decoration:none;filter:brightness(1.08)}
+  .btn.ghost{border-color:var(--line);color:var(--text);background:var(--panel)}
+  .btn.ghost:hover{text-decoration:none;border-color:var(--dim)}
+  section{padding:34px 0}
+  h2{font-size:13px;letter-spacing:2px;text-transform:uppercase;color:var(--dim);margin:0 0 16px}
+  .term{background:var(--panel2);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+  .term .bar{display:flex;gap:7px;align-items:center;padding:11px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+  .dot{width:11px;height:11px;border-radius:50%}
+  .d1{background:#ff5f57}.d2{background:#febc2e}.d3{background:#28c840}
+  .term .title{margin-left:8px;font-family:var(--mono);font-size:12px;color:var(--dim)}
+  pre{margin:0;padding:18px;overflow:auto;font-family:var(--mono);font-size:12.5px;line-height:1.8;color:#cbd5e1}
+  .cy{color:var(--cyan)}.pu{color:var(--purple)}.gr{color:var(--green)}.am{color:var(--amber)}
+  .dm{color:var(--dim)}.wh{color:#f8fafc}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
+  .card h3{margin:0 0 6px;font-size:15px}
+  .card p{margin:0;color:var(--muted);font-size:14px}
+  .card .k{font-family:var(--mono);color:var(--cyan);font-size:13px}
+  .card .k.pu{color:var(--purple)}
+  .card .k.gr{color:var(--green)}
+  .code{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:16px 18px;font-family:var(--mono);font-size:13px;overflow:auto;color:#cbd5e1}
+  .code .c{color:var(--dim)}
+  .note{border-left:3px solid var(--amber);background:rgba(251,191,36,.06);padding:12px 16px;border-radius:0 8px 8px 0;color:var(--muted);font-size:14px}
+  footer{border-top:1px solid var(--line);margin-top:30px;padding:26px 0 40px;color:var(--dim);font-size:13px;text-align:center}
+  footer a{color:var(--muted)}
+  @media (max-width:640px){nav .hide{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <nav>
+      <span class="brand">ARAH</span>
+      <span class="spacer"></span>
+      <a href="#install">install</a>
+      <a href="#usage">usage</a>
+      <a href="#features">features</a>
+      <a class="hide" href="#sample">sample</a>
+      <a class="hide" href="#author">author</a>
+      <a href="https://github.com/nullchalant/arah">github ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="hero">
+    <pre class="logo">▄▀█ █▀█ ▄▀█ █ █
+<span class="l2">█▀█ █▀▄ █▀█ █▀█</span></pre>
+    <h1><span class="grad">Adaptive Recon &amp; Assessment Harness</span></h1>
+    <p class="tag">Fast, quiet, <strong>single-host</strong> assessment with proof:
+      recon → stack fingerprint → tech-selected checks → findings you can replay with <code>curl</code>.</p>
+    <div class="badges">
+      <span class="badge"><b>Go</b> stdlib-only</span>
+      <span class="badge"><b>GET</b> + one OPTIONS</span>
+      <span class="badge"><b>MIT</b> license</span>
+      <span class="badge"><b>v0.4.2</b></span>
+    </div>
+    <div class="cta">
+      <a class="btn primary" href="#install">Install</a>
+      <a class="btn ghost" href="https://github.com/nullchalant/arah">View on GitHub</a>
+    </div>
+  </div>
+
+  <section id="sample">
+    <h2>sample output</h2>
+    <div class="term">
+      <div class="bar"><span class="dot d1"></span><span class="dot d2"></span><span class="dot d3"></span>
+        <span class="title">arah -u https://target.example --authorized</span></div>
+<pre><span class="dm">  ▄▀█ █▀█ ▄▀█ █ █   v0.4.2</span>
+<span class="dm">  █▀█ █▀▄ █▀█ █▀█   Adaptive Recon &amp; Assessment Harness</span>
+<span class="dm">                by nullchalant · github.com/nullchalant/arah</span>
+
+<span class="cy">▸ 2/5 · FINGERPRINT</span>  <span class="dm">·  tech signatures · TLS · robots/sitemap</span>
+<span class="gr">[+] tech: Cloudflare, PHP, jQuery</span>
+<span class="cy">▸ 3/5 · ACTIVE CHECKS</span>  <span class="dm">·  headers · cookies · CORS · methods · words + robots</span>
+<span class="cy">⠹ 3/5 ACTIVE CHECKS</span>  ███████████░░░░░░░░░░░  <span class="wh">58%</span>  27/47  <span class="gr">✦ 2</span>  <span class="dm">req 34  ⚡3.1/s  ⏱ 00:09  eta 00:06</span>
+<span class="gr">[09:12:04] [+] HIGH</span>      Exposed .env (config/secrets)
+                        <span class="dm">↳ https://target.example/.env</span>
+<span class="gr">[09:12:05] [+] MEDIUM</span>    Directory listing enabled (CWE-548)
+                        <span class="dm">↳ https://target.example/documentation/</span>
+<span class="dm">  ✓ ACTIVE CHECKS · 6.3s · 3 hit(s)</span></pre>
+    </div>
+    <p class="note">Every finding carries evidence + a copy-paste <code>curl</code> repro in
+      <code>report.md</code> / <code>report.json</code>. Detection only — no exploitation.</p>
+  </section>
+
+  <section id="install">
+    <h2>install</h2>
+    <div class="code"><span class="c"># one command (Go ≥ 1.21; installs nuclei + templates if missing)</span>
+git clone https://github.com/nullchalant/arah &amp;&amp; cd arah
+./install.sh            <span class="c"># or: bash install.sh</span>
+
+<span class="c"># or install straight from GitHub</span>
+go install github.com/nullchalant/arah@latest</div>
+    <p class="tag" style="text-align:left;margin:14px 0 0">Optional companions:
+      <code>./install.sh --with-httpx</code> (fleet recon), <code>--install-go</code> (bootstrap Go),
+      <code>--bin-dir ~/.local/bin</code>, <code>--dry-run</code>.</p>
+  </section>
+
+  <section id="usage">
+    <h2>quickstart</h2>
+    <div class="code"><span class="c"># passive: recon + tech only (a few GETs)</span>
+./arah -u https://target.example
+
+<span class="c"># active: safe GET checks, rate-limited, scope-locked</span>
+./arah -u https://target.example --authorized -rate 2
+
+<span class="c"># custom wordlist / UA list / proxy</span>
+./arah -u https://target.example --authorized \
+  -wordlist paths.txt -max-probes 200 -ua-file uas.txt -proxy http://127.0.0.1:8080</div>
+  </section>
+
+  <section id="features">
+    <h2>what it does</h2>
+    <div class="grid">
+      <div class="card"><h3><span class="k">01</span> Recon &amp; fingerprint</h3>
+        <p>HTTP status, title, routes, robots/sitemap, TLS certificate, and a signature DB of
+        servers, CDNs/WAFs, languages, frameworks and CMS.</p></div>
+      <div class="card"><h3><span class="k pu">02</span> Adaptive checks</h3>
+        <p>Only the paths that match the detected stack — plus robots/sitemap and your own
+        wordlist. Content validators, not “200 = vulnerable”.</p></div>
+      <div class="card"><h3><span class="k gr">03</span> Proof, not noise</h3>
+        <p>Every finding has evidence and a <code>curl</code> repro; reports are Markdown + JSON
+        with an <code>evidence/</code> folder.</p></div>
+      <div class="card"><h3><span class="k">04</span> WAF-aware</h3>
+        <p>Fingerprints 10+ WAF vendors, detects challenge/block pages, skips them, and backs off
+        politely (<code>Retry-After</code>). No bypass traffic — by design.</p></div>
+      <div class="card"><h3><span class="k pu">05</span> Live console</h3>
+        <p>Phase tracker, spinner, gradient progress bar, ETA, request rate, streamed findings,
+        and a summary box. Plain output when piped.</p></div>
+      <div class="card"><h3><span class="k gr">06</span> Stealth guardrails</h3>
+        <p>Single-host scope lock, global rate limit, GET + one OPTIONS, probe caps
+        (default 120), no off-host redirects, no brute force.</p></div>
+    </div>
+  </section>
+
+  <section id="author">
+    <h2>about the author</h2>
+    <div class="card" style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap">
+      <div style="font-family:var(--mono);font-size:40px;line-height:1;color:var(--cyan)">▄▀█</div>
+      <div style="flex:1;min-width:240px">
+        <h3 style="margin:0 0 6px">nullchalant</h3>
+        <p style="margin:0 0 12px;color:var(--muted)">I build small, focused security tooling — no bloat,
+          no noise. ARAH is one of them. More projects, notes and experiments on GitHub.</p>
+        <a class="btn ghost" href="https://github.com/nullchalant">github.com/nullchalant ↗</a>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>scope &amp; ethics</h2>
+    <p class="tag" style="text-align:left;margin:0">Use ARAH only against systems you are
+      <strong>authorized</strong> to test — your own assets, in-scope bug-bounty targets, or written
+      engagements. It is a detection tool: it does not exploit, brute-force, or evade.</p>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    Created by <a href="https://github.com/nullchalant">nullchalant</a> ·
+    <a href="https://github.com/nullchalant/arah">github.com/nullchalant/arah</a> ·
+    MIT licensed · ARAH™
+  </div>
+</footer>
+</body>
+</html>

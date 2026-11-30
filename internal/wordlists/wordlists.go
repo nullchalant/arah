@@ -1,3 +1,6 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 // Package wordlists holds ARAH's built-in per-techstack path lists.
 package wordlists
 
@@ -6,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	"arah/internal/model"
+	"github.com/nullchalant/arah/internal/model"
 )
 
 // Generic paths attempted on every target (all GET, all safe).

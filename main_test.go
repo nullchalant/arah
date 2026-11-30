@@ -1,9 +1,12 @@
+// Copyright (c) 2026 nullchalant - ARAH (https://github.com/nullchalant/arah)
+// SPDX-License-Identifier: MIT
+
 package main
 
 import (
 	"testing"
 
-	"arah/internal/model"
+	"github.com/nullchalant/arah/internal/model"
 )
 
 func TestDedupeFindings(t *testing.T) {
