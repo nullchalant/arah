@@ -27,6 +27,7 @@ repository. The **ARAH name and logo are not granted** by the MIT license.
 - Go module path: `github.com/nullchalant/arah` (imports in a fork still point at the origin).
 - Banner and generated reports carry: `vX.Y.Z, by nullchalant · github.com/nullchalant/arah`.
 - Attribution for redistributors: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- Portfolio: **https://nullchalant.github.io/**
 
 ## Website
 
