@@ -605,3 +605,40 @@ func TestGFilterRestrictsEndpoints(t *testing.T) {
 		t.Errorf("surface entry should carry GF tags: %+v", st.Map[0])
 	}
 }
+
+func TestUppercaseTransformBypass(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/u", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, "<p>%s</p>", strings.ToUpper(r.URL.Query().Get("q")))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	in := Input{
+		Base:         srv.URL,
+		UA:           "arah-test",
+		Routes:       []string{"/u?q=hello"},
+		PayloadLevel: "advanced",
+		MaxPayloads:  12,
+		MaxParams:    5,
+		MaxPages:     1,
+		UI:           ui.New(ui.Config{}),
+	}
+	findings, st := Run(testClient(t, srv.URL), in)
+	var got bool
+	for _, f := range findings {
+		if strings.Contains(f.Title, "context payload accepted") {
+			got = true
+			if !strings.Contains(f.Evidence, "&#") {
+				t.Errorf("uppercase bypass should use numeric entities:\n%s", f.Evidence)
+			}
+		}
+	}
+	if !got {
+		t.Fatalf("expected an uppercase-transform bypass finding, got %+v", findings)
+	}
+	if len(st.Map) != 1 || !strings.Contains(st.Map[0].Proof, "uppercase transform") {
+		t.Errorf("surface map should fingerprint the uppercase transform: %+v", st.Map)
+	}
+}
