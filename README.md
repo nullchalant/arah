@@ -12,9 +12,9 @@ emits a Markdown + JSON report where **every finding carries a copy‑paste repr
 > ⚠️ Use only against systems you are **authorized** to test. ARAH is scope‑locked, rate‑limited
 > and **GET‑only** by default — but authorization is still your responsibility.
 
-> **Status:** **v0.8.4** (2026‑12‑01) — adds `arah -update` self-update (backup +
-> atomic replace) and `arah -version`. Clone/`install.sh`/`go install` paths remain
-> documented. Includes header forwarding, DOM‑XSS, `surface.json`, and the payload ladder.
+> **Status:** **v0.8.5** (2026‑12‑01) — `arah -update` self-update (backup + atomic
+> replace) with a clean version line and bootstrap note for pre‑v0.8.4 builds;
+> `arah -version`. Includes header forwarding, DOM‑XSS, `surface.json`, payload ladder.
 
 ## Author & canonical repository
 
@@ -118,6 +118,11 @@ binary reports itself as ARAH, writes a timestamped `.bak-…` beside the curren
 binary, then atomically replaces it. Read-only/system-wide installs (e.g.
 `/usr/local/bin` without root) fail with a clear message. Nothing auto-updates: the
 flag is explicit.
+
+> **Bootstrap note:** `-update` was added in **v0.8.4**. Builds older than that do not
+> have the flag — do a **one-time** update with `go install
+> github.com/nullchalant/arah@latest` (or `git pull && ./install.sh --bin-dir …`).
+> After that, `arah -update` works for all future releases.
 
 If Go is unavailable (or you prefer a clone-based update), use the method you
 installed with. Check the current version first:
@@ -399,6 +404,12 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
   as findings — ARAH backs off, honours `Retry-After`, and flags results as possibly masked.
 
 ---
+
+### v0.8.5 (self-update polish)
+
+- Clean `new: vX.Y.Z` line in `-update` output.
+- README bootstrap note: builds before v0.8.4 must update once via `go install`/clone;
+  `arah -update` covers every release after that.
 
 ### v0.8.4 (self-update)
 

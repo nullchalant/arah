@@ -41,7 +41,7 @@ import (
 )
 
 const (
-	version   = "0.8.4"
+	version   = "0.8.5"
 	name      = "ARAH"
 	expanded  = "Adaptive Recon & Assessment Harness"
 	author    = "nullchalant"
@@ -699,8 +699,13 @@ func selfUpdate() error {
 	if !strings.HasPrefix(newVer, name+" v") {
 		return fmt.Errorf("new binary did not identify itself as %s: %q", name, newVer)
 	}
-	if latest := versionFromLine(newVer); latest != "" && compareSemver(latest, version) < 0 {
+	latest := versionFromLine(newVer)
+	if latest != "" && compareSemver(latest, version) < 0 {
 		return fmt.Errorf("latest reported v%s is older than current v%s — refusing to downgrade", latest, version)
+	}
+	newLabel := newVer
+	if latest != "" {
+		newLabel = "v" + latest
 	}
 
 	// Fail early on read-only/system-wide installs (e.g. /usr/local/bin).
@@ -726,7 +731,7 @@ func selfUpdate() error {
 		os.Remove(staged)
 		return fmt.Errorf("replace failed (reinstall manually): %w", err)
 	}
-	fmt.Printf("update: replaced %s\n  old: v%s\n  new: %s\n  backup: %s\n", exe, version, newVer, backup)
+	fmt.Printf("update: replaced %s\n  old: v%s\n  new: %s\n  backup: %s\n", exe, version, newLabel, backup)
 	return nil
 }
 

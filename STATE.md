@@ -1,7 +1,7 @@
 # ARAH — Developer STATE & Function Map
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
-Version: **v0.8.4** · Last updated: **2026-12-01**
+Version: **v0.8.5** · Last updated: **2026-12-01**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know
 > exactly *where* to add a function. **Update this file whenever you add/move a function.**
@@ -420,6 +420,7 @@ grep -rn 'type .*struct' internal
 
 | Date | Ver | Change |
 |------|-----|--------|
+| 2026-12-01 | 0.8.5 | `-update` output polish (clean `new: vX.Y.Z`) + README bootstrap note for pre-v0.8.4 builds. |
 | 2026-12-01 | 0.8.4 | `-update` self-update (go install @latest, sanity check, backup, atomic replace); helpers `copyFile`/`withEnv`/`tailText`; tests; README/STATE docs. |
 | 2026-12-01 | 0.8.3 | `-version` flag; README "Updating ARAH" section (clone+install.sh, make update, go install); `make update [BIN_DIR=…]` target. |
 | 2026-12-01 | 0.8.2 | Installer: Go minimum parsed from `go.mod`; `--with-gau`/`--with-dalfox` optional installs; summary/next hints updated; README requirements aligned. |
