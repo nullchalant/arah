@@ -434,7 +434,7 @@ grep -rn 'type .*struct' internal
 | Skill tag per finding (`skill: offensive-api-security`) | `internal/model/model.go`, `checks.go` |
 | YAML check definitions (nuclei‑lite) | new `internal/checks/yaml.go` |
 | OpenAPI → auto request crafting (feed spec params into `reflect`) | new `internal/spec/`, `checks.go`, `reflect.go` |
-| Authenticated reflection pass (cookie/session-aware harvest) | `reflect.go`, `main.go` |
+| Authenticated pass — **`-auth <file>`** (session/account file, never in argv/history; applies to checks + reflect + domxss, forwards Cookie/Authorization to nuclei). **Deferred 2026-12-01 — notes only, do not build until asked.** Today: `-cookie`/`-header`; SSO walls surface as `context: auth-required` | `main.go`, `internal/httpx/httpx.go`, `reflect.go`, `nuclei.go` |
 | Bounded concurrency for checks | `internal/checks/checks.go` (respect `httpx.wait()`) |
 | SARIF / Burp export | `internal/report/report.go` |
 
