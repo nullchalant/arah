@@ -84,14 +84,25 @@ header always matches the phases that actually run.
 7. **Map** — one `surface.json` entry per tested parameter.
 
 ### DOM SURFACE (`internal/domxss`, `-authorized` + `-domxss`)
-- Inline scripts from root/seed/crawled pages + same-host external scripts.
-- URL sources: `location.search/hash`, `location.href` (read use), `document.URL`,
-  `document.referrer`, `URLSearchParams`, `window.name`.
+- Inline scripts from root/seed/crawled pages + same-host external scripts; with
+  `-domxss-deep`, minified bundles (≤ `-domxss-scripts`) and inline `on*=` handlers.
+- URL sources: `location.search/hash/href/toString`, `document.URL/documentURI/
+  baseURI/referrer/location`, `URLSearchParams`, `window.name/window.location`,
+  message listeners.
 - Sinks: `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`,
-  `srcdoc`, jQuery `.html()`, `dangerouslySetInnerHTML`.
-- Flow gate (variable on sink line or ≤3 KB), vendor/minified filtering, navigation
-  assignment excluded.
+  `new Function`, string `setTimeout`, `srcdoc`, jQuery inserters,
+  `setAttribute('on…|srcdoc|href|src')`, `location.assign/replace`, `window.open`,
+  `dangerouslySetInnerHTML`, `v-html`, `[innerHTML]`, `bypassSecurityTrust*`.
+- Flow gate (variable on sink line or ≤3 KB; 600 bytes in minified bundles with a
+  required parameter extraction), vendor filtering, fixed navigation stripped.
 - Output: Medium “potential” finding + browser repro URL. **No payload sent.**
+
+### GF SHAPING (`internal/gf`, always)
+- Every harvested endpoint is matched against GF-style rules (`xss`, `redirect`,
+  `ssrf`, `ssti`, `sqli`, `lfi`, `rce`, `debug_logic`, `upload_fields`, `idor`,
+  `interestingparams`, `php_source`, `graphql`).
+- Tags are written to `surface.json`; `-gf` restricts probing to matching endpoints.
+- Passive: matching adds no requests.
 
 ### NUCLEI (optional hybrid)
 - Real nuclei engine, tech→`-tags`, severity filter, non-intrusive tag exclusions.

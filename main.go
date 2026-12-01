@@ -30,6 +30,7 @@ import (
 
 	"github.com/nullchalant/arah/internal/checks"
 	"github.com/nullchalant/arah/internal/domxss"
+	"github.com/nullchalant/arah/internal/gf"
 	"github.com/nullchalant/arah/internal/httpx"
 	"github.com/nullchalant/arah/internal/model"
 	"github.com/nullchalant/arah/internal/nuclei"
@@ -41,7 +42,7 @@ import (
 )
 
 const (
-	version   = "0.8.6"
+	version   = "0.9.0"
 	name      = "ARAH"
 	expanded  = "Adaptive Recon & Assessment Harness"
 	author    = "nullchalant"
@@ -78,6 +79,9 @@ func main() {
 		payloads   = flag.String("payloads", "off", "opt-in XSS payload ladder: off|basic|advanced (needs -authorized)")
 		maxPayload = flag.Int("max-payloads", 6, "max payloads per confirmed reflection context (1-50)")
 		domxssFlag = flag.Bool("domxss", true, "static DOM-XSS check: URL sources → HTML sinks in JS (needs -authorized)")
+		domDeep    = flag.Bool("domxss-deep", false, "deep DOM mining: minified app bundles + inline event handlers (needs -authorized)")
+		domScripts = flag.Int("domxss-scripts", 10, "max external scripts analysed by the DOM pass (1-100)")
+		gfFlag     = flag.String("gf", "", "GF-style pattern filter for reflection endpoints: comma list or 'list'")
 		showVer    = flag.Bool("version", false, "print version and exit")
 		doUpdate   = flag.Bool("update", false, "self-update via go install github.com/nullchalant/arah@latest")
 	)
@@ -122,6 +126,13 @@ func main() {
 		if err := selfUpdate(); err != nil {
 			fmt.Fprintln(os.Stderr, "update failed:", err)
 			os.Exit(1)
+		}
+		return
+	}
+
+	if strings.EqualFold(strings.TrimSpace(*gfFlag), "list") {
+		for _, r := range gf.Describe() {
+			fmt.Printf("%-18s %s\n", r.Name, r.Desc)
 		}
 		return
 	}
@@ -292,6 +303,28 @@ func main() {
 		*maxPayload = 50
 	}
 
+	// GF-style pattern filter: restrict the reflection pass to endpoints whose
+	// shape matches a requested bug class (e.g. -gf xss,redirect).
+	var gfNames []string
+	for _, n := range gf.ParseNames(*gfFlag) {
+		if !gf.Known(n) {
+			prog.Warn("gf: unknown pattern %q (see -gf list)", n)
+			continue
+		}
+		gfNames = append(gfNames, n)
+	}
+	if len(gfNames) > 0 && !*authorized {
+		prog.Warn("-gf needs -authorized; filter ignored")
+		gfNames = nil
+	}
+
+	if *domScripts < 1 {
+		*domScripts = 1
+	}
+	if *domScripts > 100 {
+		*domScripts = 100
+	}
+
 	// A path/query in -u is a seed endpoint for the reflection pass.
 	if seed != "" {
 		prog.Info("seed endpoint: %s", seed)
@@ -424,6 +457,7 @@ func main() {
 			Seed:           seed,
 			URLs:           feedURLs,
 			ParamWords:     paramWords,
+			GF:             gfNames,
 			XSSOnly:        xssOn,
 			PayloadLevel:   payloadLevel,
 			CustomPayloads: customPayloads,
@@ -447,7 +481,8 @@ func main() {
 			Routes:     info.Routes,
 			RootBody:   info.Body,
 			MaxPages:   *crawlPages,
-			MaxScripts: 10,
+			MaxScripts: *domScripts,
+			Deep:       *domDeep,
 			UI:         prog,
 		})
 		findings = append(findings, df...)
@@ -458,14 +493,24 @@ func main() {
 	var notes []string
 	notes = append(notes, info.Notes...)
 	if surfaceOn {
-		notes = append(notes, fmt.Sprintf(
+		note := fmt.Sprintf(
 			"surface reflection: %d endpoint(s) (%d guessed), %d probe(s), %d skipped (state-changing params), %d finding(s).",
-			surfaceStats.Endpoints, surfaceStats.Discovered, surfaceStats.Probes, surfaceStats.Skipped, surfaceFindings))
+			surfaceStats.Endpoints, surfaceStats.Discovered, surfaceStats.Probes, surfaceStats.Skipped, surfaceFindings)
+		if len(gfNames) > 0 {
+			note += fmt.Sprintf(" GF filter %s: %d endpoint(s) matched.", strings.Join(gfNames, ","), surfaceStats.Tagged)
+		} else if surfaceStats.Tagged > 0 {
+			note += fmt.Sprintf(" GF tags: %d endpoint(s) matched a bug-class pattern.", surfaceStats.Tagged)
+		}
+		notes = append(notes, note)
 	}
 	if domOn {
-		notes = append(notes, fmt.Sprintf(
+		note := fmt.Sprintf(
 			"dom surface: %d page(s), %d external script(s), %d potential DOM-XSS finding(s) — confirm execution in a browser.",
-			domStats.Pages, domStats.Scripts, domFindings))
+			domStats.Pages, domStats.Scripts, domFindings)
+		if *domDeep {
+			note += " Deep DOM mining was enabled (minified bundles + inline handlers)."
+		}
+		notes = append(notes, note)
 	}
 	if !*authorized {
 		notes = append(notes, "Passive only (no -authorized): recon + tech-detect only. Nothing was fuzzed.")

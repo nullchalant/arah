@@ -23,8 +23,16 @@ import (
 var (
 	scriptTagRe = regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script>`)
 	scriptSrcRe = regexp.MustCompile(`(?i)\bsrc\s*=\s*["']([^"']+)["']`)
-	paramRe     = regexp.MustCompile(`\.get\s*\(\s*["']([A-Za-z0-9_\-\[\]]{1,40})["']\s*\)`)
+	handlerRe   = regexp.MustCompile(`(?is)\bon[a-z]{3,}\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))`)
 )
+
+// paramRes extracts the query parameter name a script reads, newest patterns
+// first. The generic `?name=` form is a last resort for obfuscated code.
+var paramRes = []*regexp.Regexp{
+	regexp.MustCompile(`\.get\s*\(\s*["']([A-Za-z0-9_\-\[\]]{1,40})["']\s*\)`),
+	regexp.MustCompile(`(?i)(?:getParameter|getQueryParam|getParam|queryParam|urlParam)\s*\(\s*["']([A-Za-z0-9_\-]{1,40})["']`),
+	regexp.MustCompile(`[?&]([A-Za-z0-9_\-]{1,40})=`),
+}
 
 type marker struct {
 	name string
@@ -36,22 +44,39 @@ var sources = []marker{
 	{"location.search", regexp.MustCompile(`(?i)location\s*\.\s*search`)},
 	{"location.hash", regexp.MustCompile(`(?i)location\s*\.\s*hash`)},
 	{"location.href", regexp.MustCompile(`(?i)location\s*\.\s*href`)},
+	{"location.toString", regexp.MustCompile(`(?i)location\s*\.\s*toString\s*\(`)},
 	{"document.URL", regexp.MustCompile(`(?i)document\s*\.\s*URL`)},
+	{"document.documentURI", regexp.MustCompile(`(?i)document\s*\.\s*documentURI`)},
+	{"document.baseURI", regexp.MustCompile(`(?i)document\s*\.\s*baseURI`)},
 	{"document.referrer", regexp.MustCompile(`(?i)document\s*\.\s*referrer`)},
 	{"URLSearchParams", regexp.MustCompile(`(?i)\bURLSearchParams\b`)},
 	{"window.name", regexp.MustCompile(`(?i)window\s*\.\s*name`)},
+	{"document.location", regexp.MustCompile(`(?i)document\s*\.\s*location\b`)},
+	{"window.location", regexp.MustCompile(`(?i)window\s*\.\s*location\b`)},
+	{"postMessage.data", regexp.MustCompile(`(?i)addEventListener\s*\(\s*['"]message['"]`)},
 }
 
-// HTML/JS sinks.
+// HTML/JS sinks. Covers assignment, insertion, code-evaluation, navigation, and
+// framework bindings that bypass normal escaping.
 var sinks = []marker{
 	{"innerHTML", regexp.MustCompile(`(?i)\.innerHTML\s*=`)},
 	{"outerHTML", regexp.MustCompile(`(?i)\.outerHTML\s*=`)},
 	{"insertAdjacentHTML", regexp.MustCompile(`(?i)insertAdjacentHTML\s*\(`)},
 	{"document.write", regexp.MustCompile(`(?i)document\s*\.\s*write(?:ln)?\s*\(`)},
 	{"eval", regexp.MustCompile(`(?i)\beval\s*\(`)},
+	{"Function", regexp.MustCompile(`(?i)\bnew\s+Function\s*\(`)},
+	{"setTimeout(string)", regexp.MustCompile("(?i)\\bset(?:Timeout|Interval)\\s*\\(\\s*['\"\x60]")},
 	{"srcdoc", regexp.MustCompile(`(?i)\.srcdoc\s*=`)},
 	{"jQuery.html", regexp.MustCompile(`(?i)\.html\s*\(`)},
+	{"jQuery.dom", regexp.MustCompile(`(?i)\.(?:append|prepend|before|after|replaceWith|wrap|wrapInner)\s*\(`)},
+	{"setAttribute", regexp.MustCompile(`(?i)\.setAttribute\s*\(\s*['"](?:on[a-z]+|srcdoc|href|src|xlink:href)['"]`)},
+	{"location.assign", regexp.MustCompile(`(?i)location\s*\.\s*(?:assign|replace)\s*\(`)},
+	{"location.href=", regexp.MustCompile(`(?i)location\s*\.\s*href\s*=`)},
+	{"window.open", regexp.MustCompile(`(?i)window\s*\.\s*open\s*\(`)},
 	{"dangerouslySetInnerHTML", regexp.MustCompile(`(?i)dangerouslySetInnerHTML`)},
+	{"v-html", regexp.MustCompile(`(?i)\bv-html\s*=`)},
+	{"angular-innerHTML", regexp.MustCompile(`(?i)\[innerHTML\]`)},
+	{"bypassSecurityTrust", regexp.MustCompile(`(?i)bypassSecurityTrust(?:Html|Script|Url|ResourceUrl)`)},
 }
 
 // Input is everything the DOM pass needs from recon.
@@ -61,8 +86,9 @@ type Input struct {
 	Seed       string
 	Routes     []string
 	RootBody   []byte
-	MaxPages   int // 0 = 10
-	MaxScripts int // 0 = 10
+	MaxPages   int  // 0 = 10
+	MaxScripts int  // 0 = 10
+	Deep       bool // mine minified app bundles + inline event handlers
 	UI         *ui.UI
 }
 
@@ -112,7 +138,10 @@ func Run(c *httpx.Client, in Input) ([]model.Finding, Stats) {
 		}
 		seenPage[pageURL] = true
 		stats.Pages++
-		addFindings(analyzePage(pageURL, body, &scriptQueue, scriptURLs))
+		addFindings(analyzePage(pageURL, body, in.Deep, &scriptQueue, scriptURLs))
+		// DOM mining: event-handler attributes that already tie a URL source to
+		// an HTML/JS sink are client-side flows the script scan would miss.
+		addFindings(analyzeHandlers(pageURL, body))
 	}
 
 	analyze(in.Base+"/", in.RootBody)
@@ -148,11 +177,12 @@ func Run(c *httpx.Client, in Input) ([]model.Finding, Stats) {
 			continue
 		}
 		text := string(resp.Body)
-		if minified(text) {
+		tight := minified(text)
+		if tight && !in.Deep {
 			continue
 		}
 		stats.Scripts++
-		addFindings(analyzeScript("external script "+ref.url, ref.page, text))
+		addFindings(analyzeScript("external script "+ref.url, ref.page, text, tight))
 	}
 
 	u.OK("dom: %d page(s) · %d external script(s) · %d potential finding(s)",
@@ -166,7 +196,7 @@ type scriptRef struct {
 }
 
 // analyzePage analyses inline scripts and queues same-host external scripts.
-func analyzePage(pageURL string, body []byte, queue *[]scriptRef, seenScripts map[string]bool) []model.Finding {
+func analyzePage(pageURL string, body []byte, deep bool, queue *[]scriptRef, seenScripts map[string]bool) []model.Finding {
 	var out []model.Finding
 	for _, m := range scriptTagRe.FindAllStringSubmatch(string(body), -1) {
 		attrs, inner := m[1], m[2]
@@ -178,40 +208,54 @@ func analyzePage(pageURL string, body []byte, queue *[]scriptRef, seenScripts ma
 			}
 			continue
 		}
-		if strings.TrimSpace(inner) == "" || minified(inner) {
+		if strings.TrimSpace(inner) == "" {
 			continue
 		}
-		out = append(out, analyzeScript("inline script on "+pageURL, pageURL, inner)...)
+		tight := minified(inner)
+		if tight && !deep {
+			continue
+		}
+		out = append(out, analyzeScript("inline script on "+pageURL, pageURL, inner, tight)...)
 	}
 	return out
 }
 
 // analyzeScript flags a script where a URL source and an HTML/JS sink co-occur.
-func analyzeScript(origin, pageURL, text string) []model.Finding {
+// tight enables minified-bundle mode: a stricter proximity window and a
+// mandatory parameter extraction keep vendor-noise out.
+func analyzeScript(origin, pageURL, text string, tight bool) []model.Finding {
+	scan := stripNavLiterals(text)
 	var srcHits, sinkHits []marker
 	for _, s := range sources {
-		if s.name == "location.href" && !readUse(text, s.re) {
+		if needsReadUse(s.name) && !readUse(scan, s.re) {
 			continue // `location.href = …` is navigation, not a source
 		}
-		if s.re.MatchString(text) {
+		if s.re.MatchString(scan) {
 			srcHits = append(srcHits, s)
 		}
 	}
 	for _, s := range sinks {
-		if s.re.MatchString(text) {
+		if s.re.MatchString(scan) {
 			sinkHits = append(sinkHits, s)
 		}
 	}
 	if len(srcHits) == 0 || len(sinkHits) == 0 {
 		return nil
 	}
-	if !proximityOK(text, srcHits, sinkHits, sourceVars(text)) {
+	limit := 3000
+	if tight {
+		if guessParam(scan) == "" {
+			return nil
+		}
+		limit = 600
+	}
+	if !proximityOK(scan, srcHits, sinkHits, sourceVars(scan), limit) {
 		return nil
 	}
 
-	param := "q"
-	if m := paramRe.FindStringSubmatch(text); len(m) > 1 {
-		param = m[1]
+	param := guessParam(scan)
+	if param == "" {
+		param = "q"
 	}
 	hash := false
 	for _, s := range srcHits {
@@ -258,19 +302,96 @@ func analyzeScript(origin, pageURL, text string) []model.Finding {
 	}}
 }
 
+// analyzeHandlers mines inline event-handler attributes for a source→sink flow
+// that lives entirely inside the attribute, e.g.
+// onload="document.body.innerHTML = location.hash".
+func analyzeHandlers(pageURL string, body []byte) []model.Finding {
+	var out []model.Finding
+	seen := map[string]bool{}
+	for _, m := range handlerRe.FindAllStringSubmatch(string(body), -1) {
+		attr, value := m[0], m[2]
+		if value == "" {
+			value = m[3]
+		}
+		if value == "" {
+			value = m[4]
+		}
+		scan := stripNavLiterals(value)
+		var srcHits, sinkHits []marker
+		for _, s := range sources {
+			if needsReadUse(s.name) && !readUse(scan, s.re) {
+				continue
+			}
+			if s.re.MatchString(scan) {
+				srcHits = append(srcHits, s)
+			}
+		}
+		for _, s := range sinks {
+			if s.re.MatchString(scan) {
+				sinkHits = append(sinkHits, s)
+			}
+		}
+		if len(srcHits) == 0 || len(sinkHits) == 0 {
+			continue
+		}
+		snippet := strings.Join(strings.Fields(attr), " ")
+		if seen[snippet] {
+			continue
+		}
+		seen[snippet] = true
+		param := guessParam(scan)
+		if param == "" {
+			param = "q"
+		}
+		out = append(out, model.Finding{
+			ID:       "dom-xss-handler-" + slug(sinkHits[0].name) + "-" + slug(param),
+			Title:    "Potential DOM XSS — inline handler wires URL source to HTML sink (CWE-79)",
+			Severity: model.SevMedium,
+			Category: "xss",
+			Target:   pageURL,
+			URL:      reproURL(pageURL, param, containsName(srcHits, "location.hash")),
+			Evidence: fmt.Sprintf("Page: %s\nHandler: %s\nSources: %s\nSinks: %s\n",
+				pageURL, snippet, markerNames(srcHits), markerNames(sinkHits)),
+			Repro: fmt.Sprintf("# open in an authorized browser and inspect the handler:\n# %s", pageURL),
+			Description: "An inline event-handler attribute reads a URL-controlled source and writes it " +
+				"into an HTML/JS sink. These flows never reach the server, so only DOM mining can see them. " +
+				"Confirm execution in a browser.",
+			Source: "arah",
+		})
+	}
+	return out
+}
+
 // ---- helpers ----
 
 var (
 	// Variables assigned directly from a URL-controlled source.
-	sourceAssignRe = regexp.MustCompile(`(?i)(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*(?:URLSearchParams|location\s*\.\s*(?:search|hash|href)|document\s*\.\s*(?:URL|referrer)|window\s*\.\s*name)`)
+	sourceAssignRe = regexp.MustCompile(`(?i)(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*(?:URLSearchParams|location\s*\.\s*(?:search|hash|href|toString)|document\s*\.\s*(?:URL|documentURI|baseURI|referrer|location)|window\s*\.\s*(?:name|location))`)
 	// Variables derived via a params.get('x') call.
 	getAssignRe = regexp.MustCompile(`(?i)(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[A-Za-z_$][\w$]*\s*\.\s*get\s*\(`)
 )
 
+func markerNames(ms []marker) string {
+	names := make([]string, 0, len(ms))
+	for _, m := range ms {
+		names = append(names, m.name)
+	}
+	return strings.Join(names, ", ")
+}
+
+func containsName(ms []marker, name string) bool {
+	for _, m := range ms {
+		if m.name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // proximityOK requires a plausible flow, not just co-occurrence in one file:
 // a source-derived variable appears on a sink line, or source and sink are
-// within 3000 bytes of each other.
-func proximityOK(text string, srcHits, sinkHits []marker, vars []string) bool {
+// within limit bytes of each other.
+func proximityOK(text string, srcHits, sinkHits []marker, vars []string, limit int) bool {
 	for _, s := range sinkHits {
 		for _, loc := range s.re.FindAllStringIndex(text, -1) {
 			line := lineAt(text, loc[0])
@@ -289,7 +410,7 @@ func proximityOK(text string, srcHits, sinkHits []marker, vars []string) bool {
 					if d < 0 {
 						d = -d
 					}
-					if d <= 3000 {
+					if d <= limit {
 						return true
 					}
 				}
@@ -297,6 +418,27 @@ func proximityOK(text string, srcHits, sinkHits []marker, vars []string) bool {
 		}
 	}
 	return false
+}
+
+// needsReadUse marks property sources whose regex also matches a navigation
+// assignment (`location.href = …`), which is a sink, not a source.
+func needsReadUse(name string) bool {
+	switch name {
+	case "location.href", "document.location", "window.location":
+		return true
+	}
+	return false
+}
+
+// guessParam returns the first plausible query parameter name read by text, or
+// "" when none is found.
+func guessParam(text string) string {
+	for _, re := range paramRes {
+		if m := re.FindStringSubmatch(text); len(m) > 1 {
+			return m[1]
+		}
+	}
+	return ""
 }
 
 // sourceVars returns local variables derived from URL-controlled values.
@@ -326,6 +468,19 @@ func lineAt(text string, idx int) string {
 func wordIn(line, v string) bool {
 	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(v) + `\b`)
 	return re.MatchString(line)
+}
+
+var (
+	navHrefLiteralRe   = regexp.MustCompile(`(?i)location\s*(?:\.\s*href)?\s*=\s*['"][^'"]*['"]`)
+	navMethodLiteralRe = regexp.MustCompile(`(?i)location\s*\.\s*(?:assign|replace)\s*\(\s*['"][^'"]*['"]\s*\)`)
+)
+
+// stripNavLiterals blanks fixed navigation (`location.href = '/dashboard'`,
+// `location.assign('/x')`) so it cannot masquerade as a URL source. Dynamic
+// assignments (`location.href = location.hash`) are left intact.
+func stripNavLiterals(text string) string {
+	text = navHrefLiteralRe.ReplaceAllString(text, " ")
+	return navMethodLiteralRe.ReplaceAllString(text, " ")
 }
 
 // readUse reports whether any match of re is read as a value (not assigned to).

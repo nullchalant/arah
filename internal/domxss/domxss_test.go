@@ -229,3 +229,58 @@ func testClient(t *testing.T, rawBase string) *httpx.Client {
 	}
 	return c
 }
+
+func TestDeepMinifiedScriptMined(t *testing.T) {
+	long := strings.Repeat("var a=1;", 400) // single very long line
+	js := long + `var x=new URLSearchParams(location.search);document.body.innerHTML=x.get('q');`
+	mux := http.NewServeMux()
+	mux.HandleFunc("/static/app.js", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, js)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	in := Input{
+		Base:     srv.URL,
+		RootBody: []byte(`<script src="/static/app.js"></script>`),
+		MaxPages: 2,
+		Deep:     true,
+		UI:       ui.New(ui.Config{}),
+	}
+	findings, st := Run(testClient(t, srv.URL), in)
+	if len(findings) != 1 {
+		t.Fatalf("deep mode should mine the minified bundle, got %d: %+v", len(findings), findings)
+	}
+	if st.Scripts != 1 {
+		t.Errorf("scripts analysed = %d, want 1", st.Scripts)
+	}
+	if !strings.Contains(findings[0].Evidence, "innerHTML") {
+		t.Errorf("evidence missing sink: %s", findings[0].Evidence)
+	}
+}
+
+func TestInlineHandlerMining(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+
+	body := `<body><img src=x onerror="document.body.innerHTML=location.hash"></body>`
+	in := Input{
+		Base:     srv.URL,
+		RootBody: []byte(body),
+		MaxPages: 2,
+		UI:       ui.New(ui.Config{}),
+	}
+	findings, _ := Run(testClient(t, srv.URL), in)
+	var got bool
+	for _, f := range findings {
+		if strings.Contains(f.Title, "inline handler") {
+			got = true
+			if !strings.Contains(f.Evidence, "onerror") {
+				t.Errorf("evidence should include the handler: %s", f.Evidence)
+			}
+		}
+	}
+	if !got {
+		t.Errorf("expected inline-handler DOM finding, got %+v", findings)
+	}
+}

@@ -1,7 +1,7 @@
 # ARAH — Developer STATE & Function Map
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
-Version: **v0.8.6** · Last updated: **2026-12-01**
+Version: **v0.9.0** · Last updated: **2026-12-01**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know
 > exactly *where* to add a function. **Update this file whenever you add/move a function.**
@@ -33,6 +33,14 @@ Version: **v0.8.6** · Last updated: **2026-12-01**
   same-host JS for client-side XSS that never appears in the server response.
   Potential findings (Medium) with a browser repro; vendor/minified scripts skipped,
   proximity/variable-flow gate. `-domxss` (default true with `-authorized`).
+- GF shaping (v0.9, `internal/gf`): every endpoint is matched against a curated
+  GF-pattern subset (`xss`, `redirect`, `ssrf`, `ssti`, `sqli`, `lfi`, `rce`,
+  `debug_logic`, `upload_fields`, `idor`, `interestingparams`, `php_source`,
+  `graphql`). Tags land in `surface.json`; `-gf` restricts probing to matches.
+- DOM mining + bypass ladder (v0.9): expanded sources/sinks, inline-handler mining,
+  `-domxss-deep` (minified bundles, `-domxss-scripts`); inert comment/RCDATA
+  breakout; advanced entity / double-URL-encode / case / space-paren payload
+  families; decode-aware survival matching; filter fingerprint in the surface map.
 - Self-update (v0.8.4): `arah -update` builds `@latest` with the local Go toolchain,
   sanity-checks the new binary, backs up the current one and atomically replaces it.
   `-version` prints the build; no auto-update.
@@ -165,8 +173,9 @@ Version: **v0.8.6** · Last updated: **2026-12-01**
 - Tests: `checks_test.go` (robots, probe caps, dir listing, cookie/header signals, validator fallback).
 
 ### `internal/reflect`
-- `type Input{Base,UA,Routes,Sitemap,RootBody,Seed,URLs,ParamWords,XSSOnly,PayloadLevel,CustomPayloads,MaxPayloads,MaxParams,MaxPages,UI}`.
-- `type Stats{Mode,Endpoints,Discovered,Probes,Skipped,Map}` · `DefaultParamWords` (31 discovery names).
+- `type Input{Base,UA,Routes,Sitemap,RootBody,Seed,URLs,ParamWords,GF,XSSOnly,PayloadLevel,CustomPayloads,MaxPayloads,MaxParams,MaxPages,UI}`.
+- `type Stats{Mode,Endpoints,Discovered,Tagged,Probes,Skipped,Map}` · `DefaultParamWords` (31 discovery names).
+- `internal/gf`: `Match(rawURL)`, `MatchAny(rawURL, want)`, `ParseNames`, `Known`, `Names`, `Describe`; rules at `defs`.
 - `Run(c *httpx.Client, in Input) ([]model.Finding, Stats)` — phase `SURFACE REFLECTION`;
   harvest → canary → classify → prove (→ opt-in payload ladder); `u.Bar/Hit` streamed;
   WAF-masked responses skipped. `Stats.Map` holds one `model.SurfaceEntry` per endpoint.
@@ -175,13 +184,18 @@ Version: **v0.8.6** · Last updated: **2026-12-01**
   discovered pages, root excluded), `addPath`/`addURL` (same-host, asset-filtered, capped).
 - discovery: `DefaultParamWords` × discovered paths, word-outer/path-inner; `-param-words`
   extends the list; state-changing names skipped.
+- GF: `harvest.addURL` tags each URL via `gf.MatchAny(uu, in.GF)`; non-empty `in.GF`
+  drops non-matching endpoints before probing; tags → `SurfaceEntry.GF`, `Stats.Tagged`.
 - canary/prove: `probe(c, in, token, ep, u)` (redirect variants → location/meta/JS checks →
-  detection canary → inert `<b>` proof → optional ladder), returns findings + one map entry;
-  `newToken`, `withParam` (percent-encodes → shell-safe repro), `confirmedRedirect`,
-  `clientRedirect`.
+  detection canary → inert `<b>` proof → comment/RCDATA breakout → optional ladder),
+  returns findings + one map entry; `newToken`, `withParam` (percent-encodes → shell-safe
+  repro), `withRawParam` (double-encoded values), `confirmedRedirect`, `clientRedirect`,
+  `breakoutProof`, `fingerprint` (filter class in `SurfaceEntry.Proof`).
 - classify: `classify` (text/attribute/unquoted/script/style/rcdata/comment), `isHTML`.
-- control testing: `payloadLadder`, `contextPayloads` (basic/advanced per context),
-  `payloadsEnabled`, `payloadLevel`, `maxPayloads`, `payloadFinding`.
+- control testing: `payloadLadder`, `contextPayloads` (candidate matrix per context),
+  `runLadder` (decode-aware `survives`), `candidate`/`plainCand`/`entityCand`/`rawCand`/
+  `doublePercent`, `candidateURL`, `payloadsEnabled`, `payloadLevel`, `maxPayloads`,
+  `payloadFinding`.
 - findings: `redirectFinding`, `xssFinding` (CSP-aware severity), `manualFinding` (script context),
   `payloadFinding` (context payload reflected; execution unverified).
 - safety/helpers: `redirectish`, `unsafeParam` (state-changing skip), `assetPath`, `masked`,
@@ -191,17 +205,26 @@ Version: **v0.8.6** · Last updated: **2026-12-01**
   redirect + XSS).
 
 ### `internal/domxss`
-- `type Input{Base,UA,Seed,Routes,RootBody,MaxPages,MaxScripts,UI}` · `type Stats{Pages,Scripts}`.
+- `type Input{Base,UA,Seed,Routes,RootBody,MaxPages,MaxScripts,Deep,UI}` · `type Stats{Pages,Scripts}`.
 - `Run(c *httpx.Client, in Input) ([]model.Finding, Stats)` — phase `DOM SURFACE`; analyses
   root + seed + ≤`MaxPages` routes and ≤`MaxScripts` same-host scripts; no payload sent.
 - `analyzePage` (inline scripts; queues same-host `src=` scripts with the referring page),
-  `analyzeScript` (source+sink co-occurrence + flow gate), `proximityOK` (var-on-sink-line
-  or ≤3 KB), `sourceVars`, `readUse` (excludes `location.href = …` navigation).
-- noise: `vendorScript` (swagger-ui/jQuery/React/… ), `minified` (one huge line or >300 KB).
+  `analyzeScript` (source+sink co-occurrence + flow gate; tight 600-byte mode for minified
+  bundles, requires a parameter extraction), `analyzeHandlers` (inline `on*=` attributes
+  with an embedded source→sink flow), `proximityOK` (var-on-sink-line or ≤limit bytes),
+  `sourceVars`, `readUse`, `stripNavLiterals` (drops fixed navigation before source match).
+- sources: `location.search/hash/href/toString`, `document.URL/documentURI/baseURI/referrer/
+  location`, `URLSearchParams`, `window.name/window.location`, message listeners.
+  sinks: inner/outerHTML, insertAdjacentHTML, document.write, eval, `new Function`, string
+  setTimeout/Interval, srcdoc, jQuery inserters, setAttribute(on/srcdoc/href/src),
+  location.assign/replace, window.open, dangerouslySetInnerHTML, v-html, [innerHTML],
+  bypassSecurityTrust*. `guessParam` reads the parameter from `.get()`/`getParameter`/`?x=`.
+- noise: `vendorScript` (swagger-ui/jQuery/React/… ), `minified` (one huge line or >300 KB;
+  skipped unless `Deep`).
 - repro: `reproURL` (`?param=` or `#`), finding is Medium "potential" with a browser URL
   and a `dalfox --deep-domxss` suggestion.
 - Tests: `domxss_test.go` (inline flow, external script, no sink, navigation assignment,
-  no-flow-far-apart, vendor/minified skip, hash repro).
+  no-flow-far-apart, vendor/minified skip, hash repro, deep minified mining, inline handler).
 
 ### `internal/nuclei`
 - `Options{Rate,Threads,Severity,Proxy,RandomAgent,UA,Cookie,Headers}` — `Headers` carries
@@ -391,12 +414,13 @@ grep -rn 'type .*struct' internal
 
 ---
 
-## 7. Current flags (v0.8.0)
+## 7. Current flags (v0.9.0)
 
 `-u` `-authorized` `-rate` `-severity` `-nuclei` `-o` `-ua` `-ua-file` `-ua-random` `-wordlist`
-`-max-probes` `-surface` `-xss` `-domxss` `-urls` `-param-words` `-gau` `-crawl-pages`
-`-max-params` `-payloads` `-payload-file` `-max-payloads` `-proxy` `-timeout` `-retries`
-`-header` `-cookie` `-insecure` `-threads` `-silent` `-json` `-no-color` `-version` `-update`
+`-max-probes` `-surface` `-xss` `-gf` `-domxss` `-domxss-deep` `-domxss-scripts` `-urls`
+`-param-words` `-gau` `-crawl-pages` `-max-params` `-payloads` `-payload-file` `-max-payloads`
+`-proxy` `-timeout` `-retries` `-header` `-cookie` `-insecure` `-threads` `-silent` `-json`
+`-no-color` `-version` `-update`
 
 ---
 
@@ -420,6 +444,7 @@ grep -rn 'type .*struct' internal
 
 | Date | Ver | Change |
 |------|-----|--------|
+| 2026-12-01 | 0.9.0 | GF patterns (`internal/gf`, `-gf`, `-gf list`, `SurfaceEntry.GF`, harvest filter); deep DOM mining (`-domxss-deep`, `-domxss-scripts`, expanded sources/sinks, `analyzeHandlers`, `stripNavLiterals`); lab-derived ladder (comment/RCDATA inert breakout, entity/double-encode/case/space bypass families, `runLadder`/`survives`/`fingerprint`); tests; README/docs. |
 | 2026-12-01 | 0.8.6 | `updateAction` (replace/current/older): no same-version replace, no downgrade; README proxy-lag note; tests. |
 | 2026-12-01 | 0.8.5 | `-update` output polish (clean `new: vX.Y.Z`) + README bootstrap note for pre-v0.8.4 builds. |
 | 2026-12-01 | 0.8.4 | `-update` self-update (go install @latest, sanity check, backup, atomic replace); helpers `copyFile`/`withEnv`/`tailText`; tests; README/STATE docs. |

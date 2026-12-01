@@ -175,8 +175,15 @@ gau target.example | ./arah -u https://target.example --authorized -xss -urls -
 ./arah -u 'https://target.example/blog?q=' --authorized -xss -payloads basic
 ./arah -u https://target.example --authorized -payloads advanced -payload-file my-payloads.txt
 
+# GF-style shaping: tag every endpoint, or restrict probing to a bug class
+./arah -u https://target.example --authorized -xss                 # tags land in surface.json
+./arah -u https://target.example --authorized -xss -gf xss,redirect # probe only matching endpoints
+./arah -gf list                                                    # show the pattern catalogue
+
 # DOM-XSS static pass runs by default with -authorized; disable with -domxss=false
 ./arah -u 'https://target.example/blog?q=' --authorized -xss
+# deep DOM mining: minified app bundles + inline event handlers
+./arah -u https://target.example --authorized -xss -domxss-deep -domxss-scripts 25
 
 # tweak
 ./arah -u https://target.example --authorized -rate 2 -severity medium,high,critical -o out/
@@ -202,7 +209,10 @@ gau target.example | ./arah -u https://target.example --authorized -xss -urls -
 | `-gau` | `false` | Run the local `gau` binary to collect historical URLs (opt-in) |
 | `-crawl-pages` | `5` | Pages crawled for links/forms in the reflection pass (1–50) |
 | `-max-params` | `40` | Max parameterized endpoints probed by the reflection pass (5–200) |
+| `-gf` | — | GF-style pattern filter (`xss`, `redirect`, `ssrf`, `sqli`, …; comma list, `list` prints). Tags are always written to `surface.json` |
 | `-domxss` | `true` | Static DOM‑XSS source→sink check in inline/external JS (needs `-authorized`) |
+| `-domxss-deep` | `false` | Deep DOM mining: minified app bundles + inline event handlers (needs `-authorized`) |
+| `-domxss-scripts` | `10` | Max external scripts analysed by the DOM pass (1–100) |
 | `-payloads` | `off` | Opt‑in context payload ladder: `off`, `basic`, `advanced` (needs `-authorized`) |
 | `-payload-file` | — | Custom XSS payloads, one per line (`{{TOKEN}}` substituted; repeatable) |
 | `-max-payloads` | `6` | Max payloads per confirmed reflection context (1–50) |
@@ -271,35 +281,72 @@ Gates: no finding without the run's canary; WAF challenge/block pages are discar
 state‑changing parameters are skipped; same‑host redirects are not findings; encoded
 reflections are not findings; CSP downgrades severity but does not suppress it.
 
+#### GF‑style pattern shaping (v0.9)
+
+Every harvested endpoint is matched against a curated, RE2‑safe subset of the
+community GF patterns (`tomnomnom/gf`, `1ndianl33t/Gf-Patterns`) and the matched
+rule names are written to `surface.json` (`gf: ["xss","redirect"]`). `-gf` turns
+tagging into a filter: only endpoints matching a requested bug class are probed.
+
+```
+./arah -u https://target.example --authorized -xss -gf xss,redirect
+./arah -gf list          # pattern catalogue
+```
+
+Rules: `xss`, `redirect`, `ssrf`, `ssti`, `sqli`, `lfi`, `rce`, `debug_logic`,
+`upload_fields`, `idor`, `interestingparams`, `php_source`, `graphql`.
+Tagging is passive (no extra requests); filtering runs before any probe.
+
 #### Opt‑in payload ladder (phase 2)
 
 `-payloads basic|advanced` or `-payload-file` adds context‑specific payloads, but
-**only** to reflections already confirmed by the inert proof:
+**only** to reflections already confirmed by the inert proof — or to filtered
+reflections where a decoder‑aware payload provably bypasses the filter:
 
 | Context | Basic examples |
 |---|---|
 | `text` | `<svg onload=…>`, `<img src=x onerror=…>`, `<details open ontoggle=…>` |
 | `attribute` | `" autofocus onfocus=… x="`, `' autofocus onfocus=… x='` |
 | `unquoted` | `onmouseover=… autofocus` |
+| `comment` | `--><svg onload=…>` (also attempted inertly, no JS) |
+| `rcdata` | `</title><svg onload=…>`, `</textarea><img src=x onerror=…>` |
+| `script`/`style` | `';alert(…);//`, `</script><svg onload=…>` |
 
-`advanced` adds more variants; `-max-payloads` caps attempts per endpoint; the first
-payload that survives verbatim is reported. Confirmation is **server‑side reflection**
-— browser execution is not verified by ARAH (use a headless browser / DOM tool for that).
-Default `-payloads off` keeps the pass detection‑only.
+`advanced` adds the filter‑bypass families from the PortSwigger XSS cheat sheet and
+the HackXpert RXSS ladder: case variation (`<sCript>`), HTML‑entity parentheses
+(`&lpar;`/`&#40;`), entity‑encoded `<`/`>`, double URL‑encoding, space→`/`,
+`<body onscroll>` + `autofocus`, and template‑literal `${…}` breakouts. Payloads are
+matched after server‑side decoding, so an entity or double‑encoded payload is only
+reported when its executable form reaches the response.
 
-#### DOM‑based XSS (static, v0.8)
+`-max-payloads` caps attempts per endpoint; the first surviving payload is reported.
+Confirmation is **server‑side reflection** — browser execution is not verified by ARAH
+(use a headless browser / DOM tool for that). Default `-payloads off` keeps the pass
+detection‑only.
+
+#### DOM‑based XSS and DOM mining (static, v0.8+)
 
 Server‑side reflection can never see client‑side sinks (`el.innerHTML = urlParam`).
 The `DOM SURFACE` phase fetches up to `-crawl-pages` pages plus same‑host scripts and
-flags URL sources (`location.search`, `location.hash`, `URLSearchParams`,
-`document.referrer`, …) that plausibly flow into HTML/JS sinks (`innerHTML`,
-`document.write`, `eval`, `srcdoc`, …).
+flags URL sources (`location.search`, `location.hash`, `location.toString`,
+`document.URL`, `document.documentURI`, `document.baseURI`, `document.referrer`,
+`URLSearchParams`, `window.name`, …) that plausibly flow into HTML/JS sinks
+(`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`,
+`new Function`, string `setTimeout`, `srcdoc`, jQuery `.html/.append/.before…`,
+`setAttribute('on…')`, `location.assign`, `window.open`, `dangerouslySetInnerHTML`,
+`v-html`, `[innerHTML]`, `bypassSecurityTrust*`, …).
 
 - Findings are **Medium “potential”** and include a manual repro URL (and a
   `dalfox --deep-domxss` suggestion). No payload is sent in this phase.
-- To cut noise: vendor/minified bundles are skipped, `location.href = …` navigation is
-  not treated as a source, and a proximity/variable‑flow check replaces plain
-  co‑occurrence. It is still static analysis — confirm execution in a browser.
+- **DOM mining** also covers inline event‑handler attributes that wire a source to a
+  sink (`onerror="document.body.innerHTML=location.hash"`), never visible to the
+  server.
+- `-domxss-deep` extends mining to minified application bundles (stricter 600‑byte
+  proximity + mandatory parameter extraction keeps vendor noise out) and raises the
+  script budget with `-domxss-scripts`.
+- To cut noise: vendor bundles are skipped, fixed navigation (`location.href = '/x'`)
+  is not a source, and a proximity/variable‑flow check replaces plain co‑occurrence.
+  It is still static analysis — confirm execution in a browser.
 - Disable with `-domxss=false`.
 
 Full method: [`docs/METHODOLOGY-SURFACE-REFLECTION.md`](docs/METHODOLOGY-SURFACE-REFLECTION.md).
@@ -408,6 +455,25 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
   as findings — ARAH backs off, honours `Retry-After`, and flags results as possibly masked.
 
 ---
+
+### v0.9.0 (GF patterns + DOM mining + bypass ladder)
+
+- **`internal/gf`**: embedded GF‑style rule set (`xss`, `redirect`, `ssrf`, `ssti`,
+  `sqli`, `lfi`, `rce`, `debug_logic`, `upload_fields`, `idor`, `interestingparams`,
+  `php_source`, `graphql`). Every surface endpoint is tagged (`surface.json`); `-gf`
+  restricts probing to matching endpoints; `-gf list` prints the catalogue.
+- **Deep DOM mining**: expanded source/sink sets, inline event‑handler mining,
+  `document.documentURI/baseURI`, `location.toString`, framework sinks, and
+  `-domxss-deep` (minified bundles, stricter proximity, `-domxss-scripts` budget).
+- **Lab‑derived ladder**: comment/RCDATA inert breakout (no JS) in the default pass;
+  advanced payload families for case, entity, double‑URL‑encode, space/parenthesis
+  bypass, `<body onscroll>`, and JS template‑literal breakouts; decode‑aware survival
+  matching; filter fingerprinting (`html-encoded`, `url-encoded`, `uppercase
+  transform`, `'>' stripped`) in `surface.json`.
+- Ladder can now confirm a filtered context when a bypass payload provably reaches the
+  body in executable form; escaping‑only filters stay negative.
+- Tests: GF classification/filtering, comment breakout, entity decode, double URL
+  decode, deep minified mining, inline‑handler mining.
 
 ### v0.8.6 (update decision)
 

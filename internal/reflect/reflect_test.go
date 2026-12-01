@@ -8,6 +8,7 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -470,4 +471,137 @@ func testClient(t *testing.T, rawBase string) *httpx.Client {
 		t.Fatalf("httpx.New: %v", err)
 	}
 	return c
+}
+
+func TestCommentBreakout(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/c", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, "<div><!-- %s --></div>", r.URL.Query().Get("q"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	in := Input{
+		Base:      srv.URL,
+		UA:        "arah-test",
+		Routes:    []string{"/c?q=hello"},
+		MaxParams: 5,
+		MaxPages:  1,
+		UI:        ui.New(ui.Config{}),
+	}
+	findings, st := Run(testClient(t, srv.URL), in)
+	if len(findings) != 1 {
+		t.Fatalf("findings = %d, want 1: %+v", len(findings), findings)
+	}
+	f := findings[0]
+	if !strings.Contains(f.Title, "raw HTML injection") {
+		t.Errorf("title = %q, want HTML injection", f.Title)
+	}
+	if !strings.Contains(f.Evidence, "breakout") {
+		t.Errorf("evidence should mention the comment breakout:\n%s", f.Evidence)
+	}
+	if len(st.Map) != 1 || st.Map[0].Context != "text" {
+		t.Errorf("map = %+v, want a text context after breakout", st.Map)
+	}
+}
+
+func TestEntityDecodeBypass(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/e", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		q := strings.ReplaceAll(r.URL.Query().Get("q"), "<", "") // literal < blocked
+		fmt.Fprintf(w, "<p>%s</p>", html.UnescapeString(q))      // entities decoded
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	in := Input{
+		Base:         srv.URL,
+		UA:           "arah-test",
+		Routes:       []string{"/e?q=hello"},
+		PayloadLevel: "advanced",
+		MaxPayloads:  12,
+		MaxParams:    5,
+		MaxPages:     1,
+		UI:           ui.New(ui.Config{}),
+	}
+	findings, _ := Run(testClient(t, srv.URL), in)
+	var got bool
+	for _, f := range findings {
+		if strings.Contains(f.Title, "context payload accepted") {
+			got = true
+			if !strings.Contains(f.Evidence, "&lt;img") && !strings.Contains(f.Evidence, "&#60;") {
+				t.Errorf("accepted payload should be an entity-encoded bypass:\n%s", f.Evidence)
+			}
+		}
+	}
+	if !got {
+		t.Errorf("expected an entity-decode bypass finding, got %+v", findings)
+	}
+}
+
+func TestDoubleURIDecodeBypass(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/d", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		q := strings.ReplaceAll(r.URL.Query().Get("q"), "<", "") // one decode, then < blocked
+		dec, _ := url.QueryUnescape(q)                           // second decode
+		fmt.Fprintf(w, "<p>%s</p>", dec)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	in := Input{
+		Base:         srv.URL,
+		UA:           "arah-test",
+		Routes:       []string{"/d?q=hello"},
+		PayloadLevel: "advanced",
+		MaxPayloads:  12,
+		MaxParams:    5,
+		MaxPages:     1,
+		UI:           ui.New(ui.Config{}),
+	}
+	findings, _ := Run(testClient(t, srv.URL), in)
+	var got bool
+	for _, f := range findings {
+		if strings.Contains(f.Title, "context payload accepted") && strings.Contains(f.Evidence, "<svg") {
+			got = true
+		}
+	}
+	if !got {
+		t.Errorf("expected a double-URL-decode bypass finding, got %+v", findings)
+	}
+}
+
+func TestGFilterRestrictsEndpoints(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, "<p>%s</p>", r.URL.Query().Get("q"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	in := Input{
+		Base:      srv.URL,
+		UA:        "arah-test",
+		Routes:    []string{"/search?q=hello", "/item?id=7"},
+		GF:        []string{"xss"},
+		MaxParams: 10,
+		MaxPages:  1,
+		UI:        ui.New(ui.Config{}),
+	}
+	_, st := Run(testClient(t, srv.URL), in)
+	for _, e := range st.Map {
+		if e.Param == "id" {
+			t.Errorf("GF filter should have dropped id= (map: %+v)", st.Map)
+		}
+	}
+	if len(st.Map) != 1 || st.Map[0].Param != "q" {
+		t.Errorf("map = %+v, want only q", st.Map)
+	}
+	if len(st.Map[0].GF) == 0 {
+		t.Errorf("surface entry should carry GF tags: %+v", st.Map[0])
+	}
 }

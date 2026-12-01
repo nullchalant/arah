@@ -110,21 +110,29 @@ every value of `?q=`, and the injection happens in the browser
 this class statically:
 
 1. Collect inline `<script>` blocks from the root, the `-u` seed and a bounded crawl,
-   plus same-host external scripts (URLs are resolved, duplicates removed).
-2. Look for URL-controlled **sources**: `location.search`, `location.hash`,
-   `location.href` (read use only), `document.URL`, `document.referrer`,
-   `URLSearchParams`, `window.name`.
+   plus same-host external scripts (URLs are resolved, duplicates removed). With
+   `-domxss-deep`, minified application bundles are mined too (≤ `-domxss-scripts`).
+2. Look for URL-controlled **sources**: `location.search/hash/href/toString`,
+   `document.URL/documentURI/baseURI/referrer/location`, `URLSearchParams`,
+   `window.name/window.location`, and `message` event listeners.
 3. Look for **sinks**: `innerHTML`, `outerHTML`, `insertAdjacentHTML`,
-   `document.write`, `eval`, `srcdoc`, jQuery `.html()`, `dangerouslySetInnerHTML`.
-4. Require a plausible flow, not mere co-occurrence: a source-derived variable appears
-   on a sink line, or source and sink are within 3 KB.
-5. Emit a **potential** finding (Medium) with the source/sink excerpts, the suspected
+   `document.write`, `eval`, `new Function`, string `setTimeout/setInterval`,
+   `srcdoc`, jQuery `.html/.append/.prepend/.before/.after/.replaceWith`,
+   `setAttribute('on…|srcdoc|href|src')`, `location.assign/replace`, `window.open`,
+   `dangerouslySetInnerHTML`, `v-html`, `[innerHTML]`, `bypassSecurityTrust*`.
+4. Mine **inline event-handler attributes** for a source→sink flow contained inside
+   the attribute (`onerror="document.body.innerHTML=location.hash"`).
+5. Require a plausible flow, not mere co-occurrence: a source-derived variable appears
+   on a sink line, or source and sink are within 3 KB (600 bytes for minified
+   bundles, with a mandatory parameter extraction).
+6. Emit a **potential** finding (Medium) with the source/sink excerpts, the suspected
    parameter, and a browser repro URL. No payload is sent.
 
-Noise controls: vendor bundles (swagger-ui, jQuery, React, …) and minified scripts
-(one huge line / >300 KB) are skipped; `location.href = '/dashboard'` is navigation,
-not a source. Findings remain static — execution needs a browser or a headless/DOM
-scanner (the repro includes a `dalfox --deep-domxss` suggestion).
+Noise controls: vendor bundles (swagger-ui, jQuery, React, …) and scripts >300 KB are
+skipped; fixed navigation (`location.href = '/dashboard'`) is stripped before source
+matching; `location.href = location.hash` remains a dynamic sink. Findings remain
+static — execution needs a browser or a headless/DOM scanner (the repro includes a
+`dalfox --deep-domxss` suggestion).
 
 ## 4. PROVE — one inert confirmation request
 
@@ -144,9 +152,14 @@ with the context from step 3:
 - `text` / `attribute` / `unquoted` + raw payload → HTML injection confirmed.
 - `script` / `style` + raw payload → **not proven**; report as low-severity manual
   review (a reflected `<b>` inside a script block does not execute by itself).
-- `rcdata` / `comment` → not reported (cannot execute).
-- Encoded payload (`&lt;b`, `%3Cb`, `<b`) → not reported; reflection without
-  injection is not a vulnerability.
+- `comment` / `rcdata` → the proof can "survive" while remaining inert inside the
+  container. ARAH then sends one **inert breakout** (`--><b id=…>` for comments,
+  `</title>`/`</textarea>` for RCDATA). If the marker lands in normal HTML the
+  context is upgraded and reported; otherwise it stays a low manual-review note.
+- Encoded payload (`&lt;b`, `%3Cb`, `<b`) → not reported by default (reflection
+  without injection is not a vulnerability). The surface map records a filter
+  fingerprint instead: `html-encoded`, `url-encoded`, `uppercase transform`,
+  `'>' stripped`, `'<' stripped`, or `filtered`.
 
 CSP is captured from the proof response and used only to **downgrade severity**, never
 to suppress the finding — a policy can be bypassed or absent on other endpoints.
@@ -164,24 +177,37 @@ runs **only** when explicitly enabled (`-payloads basic|advanced`, `-payload-fil
 
 Rules:
 
-1. Never run on an unconfirmed context. The inert proof must have survived raw.
-2. One payload at a time, context-matched (text / attribute / unquoted).
-3. `-max-payloads` caps attempts per endpoint (default 6); stop at the first payload
-   that appears verbatim in the response.
+1. Run on a confirmed context, or on a filtered context where a decoder-aware bypass
+   is the only way to prove injection (entity decode, double URL decode, case
+   transform). A payload only counts when the **full token-bearing payload** reaches
+   the body in executable form, so escaping-only filters stay negative.
+2. One payload at a time, context-matched (text / attribute / unquoted / comment /
+   rcdata / script / style).
+3. `-max-payloads` caps attempts per endpoint (default 6); stop at the first surviving
+   payload.
 4. The canary is embedded in the JavaScript string (`alert('arah<hex>')`) so the
-   exact payload can be matched server-side.
+   exact payload can be matched server-side. Entity and raw payloads are matched
+   after the server's decoding step (`&lt;img…` → `<img…`, `%253C…` → `<…`).
 5. Confirmation is **server-side reflection**, not browser execution. The report says
    so explicitly; execution verification belongs to a headless browser / DOM tool.
-6. `off` by default. No ladder payloads are sent in a normal detection run.
+6. `off` by default. In the default pass, only the inert proof and the inert
+   comment/RCDATA breakout are sent — never an executing payload.
 
 | Context | Basic ladder |
 |---|---|
-| `text` | `<svg onload=…>`, `<img src=x onerror=…>`, `<details open ontoggle=…>` |
-| `attribute` | `" autofocus onfocus=… x="`, `' autofocus onfocus=… x='` |
+| `text` | `<svg onload=…>`, `<img src=x onerror=…>`, `<details open ontoggle=…>`, iframe `srcdoc` |
+| `attribute` | `" autofocus onfocus=… x="`, `' …`, `"><svg …>`, `'><svg …>` |
 | `unquoted` | `onmouseover=… autofocus` |
+| `comment` | `--><svg onload=…>`, `--><img src=x onerror=…>` |
+| `rcdata` | `</title><svg …>`, `</textarea><img …>` |
+| `script` / `style` | `';alert(…);//`, `</script><svg …>`, `</style><svg …>` |
 
-`advanced` adds variants; custom payloads may use `{{TOKEN}}`. If no ladder payload
-survives, the detection finding is kept and annotated ("N payload(s) filtered").
+`advanced` adds the PortSwigger XSS cheat-sheet and HackXpert RXSS families: case
+variation (`<sCript>`), entity parentheses (`&lpar;`, `&#40;`), entity-encoded
+`<`/`>`, double URL-encoding, space→`/`, `<body onscroll>` + `autofocus`, and
+template-literal `${…}` breakouts. Custom payloads may use `{{TOKEN}}`. If no ladder
+payload survives, the detection finding is kept and annotated ("N payload(s)
+filtered").
 
 ## 5. REPORT — finding with proof and repro
 
@@ -239,17 +265,22 @@ mapping pass and any separate control-testing tool.
 | Canary | `newToken`, `probe` |
 | Classify | `classify`, `confirmedRedirect`, `clientRedirect` |
 | Prove | `probe` (inert payload), `windowAround` |
-| DOM surface | `internal/domxss` — `Run`, `analyzePage`, `analyzeScript`, `proximityOK`, `vendorScript`, `minified` |
-| Control testing | `payloadLadder`, `contextPayloads`, `payloadFinding` |
+| GF shaping | `internal/gf` — `Match`, `MatchAny`, `Names`; `harvest` filter; `SurfaceEntry.GF` |
+| DOM surface | `internal/domxss` — `Run`, `analyzePage`, `analyzeScript`, `analyzeHandlers`, `proximityOK`, `stripNavLiterals`, `vendorScript`, `minified` |
+| Control testing | `payloadLadder`, `contextPayloads`, `runLadder`, `survives`, `breakoutProof`, `fingerprint` |
 | Map export | `model.SurfaceEntry`; `report.Write` → `surface.json` |
-| Report | `redirectFinding`, `xssFinding`, `manualFinding` |
-| Wiring | `main.go` — `-surface`, `-xss`, `-domxss`, `-urls`, `-param-words`, `-gau`, `-crawl-pages`, `-max-params`, `-payloads`, `-payload-file`, `-max-payloads` |
+| Report | `redirectFinding`, `xssFinding`, `manualFinding`, `payloadFinding` |
+| Wiring | `main.go` — `-surface`, `-xss`, `-gf`, `-domxss`, `-domxss-deep`, `-domxss-scripts`, `-urls`, `-param-words`, `-gau`, `-crawl-pages`, `-max-params`, `-payloads`, `-payload-file`, `-max-payloads` |
 
 **Modes:**
 
 - default (`-surface`) — redirect + XSS probes on linked/imported parameters.
 - `-xss` — XSS-only probes, plus parameter discovery on every discovered path.
-- `-payloads basic|advanced` — opt-in control testing on confirmed contexts only.
+- `-gf xss,redirect` — restrict probing to endpoints whose shape matches a GF rule
+  (tagging itself runs always and is written to `surface.json`).
+- `-payloads basic|advanced` — opt-in control testing on confirmed contexts, plus
+  decoder-aware bypass confirmation on filtered contexts.
+- `-domxss-deep` — mine minified bundles and inline handlers, not just clean scripts.
 
 Request budget per run: harvest pages ≤ `-crawl-pages` (5) + up to `-max-params`
 resolved pairs × 1–4 requests (XSS-only: 2), all through the same scope-locked,
@@ -258,9 +289,11 @@ its output is capped at 5000 URLs.
 
 ## Limits / explicit non-goals
 
-- No POST bodies, no authenticated POST flows, no blind/stored XSS, no DOM-XSS
-  source→sink analysis (needs a browser or JS engine).
-- No WAF bypass payloads — detection only.
+- No POST bodies, no authenticated POST flows, no blind/stored XSS.
+- DOM analysis is **static**: it finds source→sink flows but cannot prove execution
+  (needs a browser or JS engine).
+- The advanced ladder carries WAF/filter bypass families, but it only reports the
+  server-side reflection; it does not claim a WAF was defeated or that the JS ran.
 - No open-redirect bypass catalogue beyond the two canary variants; bypass crafting is
   manual follow-up (that is where human testing earns its keep).
 - OpenAPI/Swagger-driven parameter discovery is a future layer: feed the spec's
