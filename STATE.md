@@ -1,7 +1,7 @@
 # ARAH — Developer STATE & Function Map
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
-Version: **v0.4.2** · Last updated: **2026-11-30**
+Version: **v0.8.2** · Last updated: **2026-12-01**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know
 > exactly *where* to add a function. **Update this file whenever you add/move a function.**
@@ -19,6 +19,20 @@ Version: **v0.4.2** · Last updated: **2026-11-30**
 - Guardrails: scope‑locked single host, global rate limit, GET‑only, retries, optional proxy, UA randomizer.
 - WAF-aware (v0.4): vendor fingerprint + challenge/block detection, polite auto-backoff (`Retry-After`),
   masked responses never validated. **No bypass traffic — detection only.**
+- Reflection pass (v0.5/0.6, `internal/reflect`): harvest params (links, GET forms,
+  robots/sitemap, `-urls`/`-gau` history, bounded crawl) + **parameter discovery** on every
+  path → inert per-run canary → context classification → proof-gated **open redirect
+  (CWE-601)** and **reflected XSS (CWE-79)**. `-xss` = XSS-only + discovery. Never sends an
+  executing payload; state-changing params skipped. Method:
+  `docs/METHODOLOGY-SURFACE-REFLECTION.md`.
+- Seed + map + control testing (v0.7): a path/query in `-u` becomes a seed endpoint;
+  every tested parameter is exported to `surface.json`; `-payloads basic|advanced`
+  runs a context ladder **only** on inert-proof-confirmed contexts (server-side
+  reflection confirmed, browser execution not verified).
+- DOM surface (v0.8, `internal/domxss`): static source→sink analysis of inline and
+  same-host JS for client-side XSS that never appears in the server response.
+  Potential findings (Medium) with a browser repro; vendor/minified scripts skipped,
+  proximity/variable-flow gate. `-domxss` (default true with `-authorized`).
 - Verified: passive (example.com) + active vs local throwaway server (env HIGH / .git/config MED / composer LOW / headers INFO).
   Live UI verified under a PTY (spinner, gradient bar, ETA, streamed hits, marquee during nuclei);
   `-json` stdout verified valid; `go test ./...` green (nuclei parser, UI truncation, WAF detector,
@@ -31,8 +45,11 @@ Version: **v0.4.2** · Last updated: **2026-11-30**
 | File | Responsibility | Change here when… |
 |------|----------------|-------------------|
 | `main.go` | CLI flags, orchestration, summary/JSON output | adding a flag, wiring new modules |
-| `install.sh` | One-command setup: Go check/bootstrap, nuclei + templates, optional httpx, build, `--bin-dir` | installer flags / dependency list |
+| `install.sh` | One-command setup: Go check (min from `go.mod`)/bootstrap, nuclei + templates, optional httpx/gau/dalfox, build, `--bin-dir` | installer flags / dependency list |
 | `docs/index.html` | Self-contained GitHub Pages landing page (+`.nojekyll`) | site content / version badge |
+| `docs/METHODOLOGY-SURFACE-REFLECTION.md` | The reflection/control-testing methodology (SRM) | method changes |
+| `docs/CAPABILITIES-AND-PHASES.md` | Capability inventory + phase-alignment audit + change-control checklist | new phase/flag, boundary review |
+| `docs/HEADERS-AND-IDENTIFICATION.md` | Bug-bounty headers: `-header`, propagation (checks + nuclei), platform names, UA precedence, secrets, checklist | header/UA behaviour, engagement setup |
 | `internal/model/model.go` | Shared types (`Report`, `Finding`, `TechResult`, `TLSInfo`, `Severity`) | adding a field to the report/finding |
 | `internal/httpx/httpx.go` | Scope‑locked, rate‑limited HTTP engine (`Options`, `Client`, `Do`); `Requests()` counter | request behavior, retries, proxy wiring |
 | `internal/httpx/socks5.go` | Minimal SOCKS5 dialer (RFC 1928/1929) | socks auth/edge cases |
@@ -41,6 +58,8 @@ Version: **v0.4.2** · Last updated: **2026-11-30**
 | `internal/tech/tech.go` | Signature DB + `Detect()` | new tech signature |
 | `internal/wordlists/wordlists.go` | Generic + per‑tech path lists | new probe paths |
 | `internal/checks/checks.go` | Own detection checks → Findings + repro | new vulnerability check |
+| `internal/reflect/reflect.go` | Surface Reflection Method: harvest params, canary, classify, prove redirect/XSS | new reflection check / canary rule |
+| `internal/domxss/domxss.go` | Static DOM-XSS: URL source → HTML sink in inline/external JS | new DOM source/sink rule |
 | `internal/nuclei/nuclei.go` | Hybrid: run real nuclei, stream JSONL findings + stats | nuclei flags / tag mapping / stats parsing |
 | `internal/waf/waf.go` | WAF vendor fingerprint + block/challenge detection | new vendor or block-page marker |
 | `internal/report/report.go` | `report.md`, `report.json`, `evidence/` | output format |
@@ -54,10 +73,18 @@ Version: **v0.4.2** · Last updated: **2026-11-30**
 
 ### `main.go`
 - `main()` — flags → `ui.New` → UA resolve (`-ua` > `-ua-file` > `-ua-random` > default) → load
-  `-wordlist` files → `httpx.New` (+ `SetPhases`) → `ui.Banner` → `recon.Run` →
-  (`checks.Run` if `-authorized`) → (`nuclei.Run` if available) → dedupe/WAF notes → phase REPORT →
-  `report.Write` → `ui.Finish` → summary / JSON / silent.
-- `normalize(t string) (base, host string, err error)` — scheme default, strip to `scheme://host`.
+  `-wordlist`/`-urls`/`-param-words`/`-payload-file` files (+ optional `-gau`) → `httpx.New` (+ `SetPhases`) →
+  `ui.Banner` → `recon.Run` → (`checks.Run` if `-authorized`) →
+  (`reflect.Run` if `-authorized` and `-surface`/`-xss`) → (`domxss.Run` if `-authorized`
+  and `-domxss`) → (`nuclei.Run` if available) →
+  dedupe/WAF notes → phase REPORT → `report.Write` → `ui.Finish` → summary / JSON / silent.
+- `gauURLs(host)` — optional local gau run (90s timeout, ≤5000 URLs).
+- `validParamName(s)` — accepts `[A-Za-z0-9_.\-\[\]]`, 1–64 chars.
+- `headerValue(h, key)` — case-insensitive lookup for `-header` values (effective UA).
+- `-header` rejects newline-bearing values; values are passed to `httpx.Options.Headers`
+  and `nuclei.Options.Headers` (forwarded as `-H`).
+- `normalize(t string) (base, host, seed string, err error)` — scheme default; `base` is
+  `scheme://host`; a path/query in `-u` becomes `seed` (passed to `reflect.Input.Seed`).
 - `wafFromTech(techs []model.TechResult) []string` — cdn/waf/lb names.
 - `uaLooksMalformed(ua string) bool` — catches `-ua=true`-style mistakes (warning only).
 - `dedupeFindings(fs []model.Finding) ([]model.Finding, int)` — URL+title de-dup, keeps the more severe.
@@ -69,7 +96,9 @@ Version: **v0.4.2** · Last updated: **2026-11-30**
 - `Finding{ID,Title,Severity,Category,Target,URL,Evidence,Repro,Description,Tech,Source}`.
 - `TechResult{Name,Category,Evidence,Confidence}`.
 - `TLSInfo{Subject,Issuer,NotBefore,NotAfter,DNSNames}`.
-- `Report{Tool,Target,Host,StartedAt,FinishedAt,Status,Title,Server,PoweredBy,TLS,Tech,WAF,Routes,Robots,Sitemap,Findings,Notes}`.
+- `SurfaceEntry{URL,Param,Source,Context,Encoding,Status,ContentType,CSP,Proof,Redirect,FindingID,Severity}` —
+  one mapped parameter; written to `surface.json`.
+- `Report{Tool,Target,Host,StartedAt,FinishedAt,Status,Title,Server,PoweredBy,TLS,Tech,WAF,Routes,Robots,Sitemap,Findings,Surface,Notes}`.
 
 ### `internal/httpx`
 - `Options{PerSec,UA,ScopeHost,Timeout,Retries,Proxy,Insecure,Cookie,Headers}`.
@@ -103,6 +132,8 @@ Version: **v0.4.2** · Last updated: **2026-11-30**
 - `ForTech(techs []model.TechResult) []string` — Generic + matching tech lists, de-duplicated.
 - `LoadFile(path) ([]string,error)` — user probe paths from `-wordlist`: `#` comments, bare names
   normalized to `/name` (SecLists-ready), URLs/traversal/spaces skipped, 2 MiB / 5000 cap.
+- `LoadLines(path,max) ([]string,error)` — generic one-per-line loader for `-urls` and
+  `-param-words`: `#` comments, dedupe, 4 MiB cap, `-` = stdin.
 - Tests: `wordlists_test.go` (loader, framework lists).
 
 ### `internal/checks`
@@ -126,7 +157,50 @@ Version: **v0.4.2** · Last updated: **2026-11-30**
 - helpers: `sessionish`, `interestingHeader`, `hasExtension`, `snippet`, `curlRepro`, `slug`.
 - Tests: `checks_test.go` (robots, probe caps, dir listing, cookie/header signals, validator fallback).
 
+### `internal/reflect`
+- `type Input{Base,UA,Routes,Sitemap,RootBody,Seed,URLs,ParamWords,XSSOnly,PayloadLevel,CustomPayloads,MaxPayloads,MaxParams,MaxPages,UI}`.
+- `type Stats{Mode,Endpoints,Discovered,Probes,Skipped,Map}` · `DefaultParamWords` (31 discovery names).
+- `Run(c *httpx.Client, in Input) ([]model.Finding, Stats)` — phase `SURFACE REFLECTION`;
+  harvest → canary → classify → prove (→ opt-in payload ladder); `u.Bar/Hit` streamed;
+  WAF-masked responses skipped. `Stats.Map` holds one `model.SurfaceEntry` per endpoint.
+- harvest: `harvest` (imported URLs → routes/sitemap/root → bounded crawl → param discovery),
+  `harvestHTML` (links with query + GET-form field names), `crawlCandidates` (≤`MaxPages`
+  discovered pages, root excluded), `addPath`/`addURL` (same-host, asset-filtered, capped).
+- discovery: `DefaultParamWords` × discovered paths, word-outer/path-inner; `-param-words`
+  extends the list; state-changing names skipped.
+- canary/prove: `probe(c, in, token, ep, u)` (redirect variants → location/meta/JS checks →
+  detection canary → inert `<b>` proof → optional ladder), returns findings + one map entry;
+  `newToken`, `withParam` (percent-encodes → shell-safe repro), `confirmedRedirect`,
+  `clientRedirect`.
+- classify: `classify` (text/attribute/unquoted/script/style/rcdata/comment), `isHTML`.
+- control testing: `payloadLadder`, `contextPayloads` (basic/advanced per context),
+  `payloadsEnabled`, `payloadLevel`, `maxPayloads`, `payloadFinding`.
+- findings: `redirectFinding`, `xssFinding` (CSP-aware severity), `manualFinding` (script context),
+  `payloadFinding` (context payload reflected; execution unverified).
+- safety/helpers: `redirectish`, `unsafeParam` (state-changing skip), `assetPath`, `masked`,
+  `sameHost`, `resolve`, `windowAround`, `slug`.
+- Tests: `reflect_test.go` (classification, harvest, redirect/payload gates, encoded-reflection
+  negative, CSP downgrade, surface map, payload ladder accepted/not-run, httptest end-to-end
+  redirect + XSS).
+
+### `internal/domxss`
+- `type Input{Base,UA,Seed,Routes,RootBody,MaxPages,MaxScripts,UI}` · `type Stats{Pages,Scripts}`.
+- `Run(c *httpx.Client, in Input) ([]model.Finding, Stats)` — phase `DOM SURFACE`; analyses
+  root + seed + ≤`MaxPages` routes and ≤`MaxScripts` same-host scripts; no payload sent.
+- `analyzePage` (inline scripts; queues same-host `src=` scripts with the referring page),
+  `analyzeScript` (source+sink co-occurrence + flow gate), `proximityOK` (var-on-sink-line
+  or ≤3 KB), `sourceVars`, `readUse` (excludes `location.href = …` navigation).
+- noise: `vendorScript` (swagger-ui/jQuery/React/… ), `minified` (one huge line or >300 KB).
+- repro: `reproURL` (`?param=` or `#`), finding is Medium "potential" with a browser URL
+  and a `dalfox --deep-domxss` suggestion.
+- Tests: `domxss_test.go` (inline flow, external script, no sink, navigation assignment,
+  no-flow-far-apart, vendor/minified skip, hash repro).
+
 ### `internal/nuclei`
+- `Options{Rate,Threads,Severity,Proxy,RandomAgent,UA,Cookie,Headers}` — `Headers` carries
+  `-header` values (bug-bounty identification headers) into the subprocess.
+- `buildArgs(target, techs, o)` — assembles nuclei args; forwards custom headers as `-H`,
+  skips UA/Cookie duplicates and newline-bearing values.
 - `Options{Rate,Threads,Severity,Proxy,RandomAgent,UA,Cookie}`.
 - `Available() bool` · `tagsFor(techs) []string`.
 - `Run(target string, techs []model.TechResult, o Options, u *ui.UI) ([]model.Finding,error)` — phase `NUCLEI`;
@@ -157,7 +231,8 @@ Version: **v0.4.2** · Last updated: **2026-11-30**
 - Tests: `waf_test.go` (CF challenge, Incapsula/F5 block, benign page, plain 403, vendor-only cookie).
 
 ### `internal/report`
-- `Write(outdir string, rep model.Report) (mdPath, jsonPath string, err error)`.
+- `Write(outdir string, rep model.Report) (mdPath, jsonPath string, err error)` — also writes
+  `surface.json` when `rep.Surface` is non-empty.
 - `buildMD(rep) string` · `sanitize(s) string`.
 
 ---
@@ -177,10 +252,21 @@ main.main
   │     ├─ Phase ACTIVE CHECKS → headerAudit/headerSignals/cookieAudit/cors/options → ui.Hit
   │     └─ paths = buildProbes(tech, -wordlist, robots/sitemap) (caps 90/100/120)
   │          per path: ui.Bar → GET → waf.Detect (masked ⇒ skip + SlowDown) → validatorFor → ui.Hit
+  ├─ [if -authorized && (-surface || -xss)] reflect.Run(client, Input{...})
+  │     ├─ Phase SURFACE REFLECTION → harvest: -u seed → -urls/-gau history → links/forms/
+  │     │   robots/sitemap → bounded crawl (-crawl-pages) → param discovery (× paths)
+  │     ├─ per endpoint: canary GET → classify (Location/text/attr/script) → redirect check /
+  │     │   inert `<b>` proof → optional payload ladder (-payloads) → ui.Hit; WAF-masked discarded
+  │     └─ Stats{Endpoints,Discovered,Probes,Skipped,Map} → report note + surface.json
+  ├─ [if -authorized && -domxss] domxss.Run(client, Input{Seed,Routes,RootBody,MaxPages,UI})
+  │     ├─ Phase DOM SURFACE → inline + same-host JS source→sink (vendor/minified skipped,
+  │     │   flow gate) → Medium "potential" finding + browser repro; no payload sent
+  │     └─ Stats{Pages,Scripts} → report note
   ├─ [if nuclei present] nuclei.Run(base, tech, opts, ui)
   │     └─ Phase NUCLEI → stream JSONL (ui.Hit) + stats JSON (ui.Bar)
   ├─ dedupeFindings (URL+title) · WAF caveat + throttle notes
   ├─ Phase REPORT → report.Write(outdir, Report) ► report.md + report.json + evidence/*.txt
+  │                                              (+ surface.json when Surface non-empty)
   └─ ui.Finish → ui.Summary (or JSON on stdout / silent)
 ```
 
@@ -298,11 +384,12 @@ grep -rn 'type .*struct' internal
 
 ---
 
-## 7. Current flags (v0.4.2)
+## 7. Current flags (v0.8.0)
 
 `-u` `-authorized` `-rate` `-severity` `-nuclei` `-o` `-ua` `-ua-file` `-ua-random` `-wordlist`
-`-max-probes` `-proxy` `-timeout` `-retries` `-header` `-cookie` `-insecure` `-threads`
-`-silent` `-json` `-no-color`
+`-max-probes` `-surface` `-xss` `-domxss` `-urls` `-param-words` `-gau` `-crawl-pages`
+`-max-params` `-payloads` `-payload-file` `-max-payloads` `-proxy` `-timeout` `-retries`
+`-header` `-cookie` `-insecure` `-threads` `-silent` `-json` `-no-color`
 
 ---
 
@@ -315,7 +402,8 @@ grep -rn 'type .*struct' internal
 | Soft‑404 baseline (compare root vs random path) | `internal/checks/checks.go` |
 | Skill tag per finding (`skill: offensive-api-security`) | `internal/model/model.go`, `checks.go` |
 | YAML check definitions (nuclei‑lite) | new `internal/checks/yaml.go` |
-| OpenAPI → auto request crafting | new `internal/spec/` |
+| OpenAPI → auto request crafting (feed spec params into `reflect`) | new `internal/spec/`, `checks.go`, `reflect.go` |
+| Authenticated reflection pass (cookie/session-aware harvest) | `reflect.go`, `main.go` |
 | Bounded concurrency for checks | `internal/checks/checks.go` (respect `httpx.wait()`) |
 | SARIF / Burp export | `internal/report/report.go` |
 
@@ -325,6 +413,12 @@ grep -rn 'type .*struct' internal
 
 | Date | Ver | Change |
 |------|-----|--------|
+| 2026-12-01 | 0.8.2 | Installer: Go minimum parsed from `go.mod`; `--with-gau`/`--with-dalfox` optional installs; summary/next hints updated; README requirements aligned. |
+| 2026-12-01 | 0.8.1 | Header forwarding: `-header` values now reach nuclei via `-H` (`nuclei.Options.Headers`, `buildArgs`); `-header User-Agent` becomes the effective UA; newlines rejected; tests. |
+| 2026-12-01 | 0.8.0 | Static DOM-XSS pass (`internal/domxss`): URL sources → HTML/JS sinks in inline + same-host scripts; flow gate, vendor/minified filtering, browser repro; `-domxss` flag; tests. Detects VulnBank `/blog?q=` + `/careers?q=` DOM XSS. |
+| 2026-12-01 | 0.7.0 | Seed endpoints from `-u` path/query; `surface.json` map (model.SurfaceEntry); opt-in context payload ladder (`-payloads off/basic/advanced`, `-payload-file`, `-max-payloads`) gated on inert-proof confirmation; report surface section; tests. |
+| 2026-12-01 | 0.6.0 | Surface discovery: `-urls` (gau/wayback/katana, stdin), `-gau`, parameter discovery on every path (`DefaultParamWords`, word-outer), `-xss` mode, `-param-words`, `-crawl-pages`; `wordlists.LoadLines`; tests. |
+| 2026-12-01 | 0.5.0 | Surface Reflection Method (`internal/reflect`): param harvest, per-run inert canary, context classification, proof-gated open redirect (CWE-601) + reflected XSS (CWE-79); `-surface`/`-max-params`; methodology doc; tests. |
 | 2026-11-30 | 0.1.0 | Initial Go skeleton: recon, tech‑detect, checks, nuclei hybrid, report. |
 | 2026-11-30 | 0.2.0 | Added `-ua/-ua-random/-proxy/-timeout/-retries/-header/-cookie/-insecure/-threads/-silent/-json`; SOCKS5 dialer; branding (ARAH, nullchalant). |
 | 2026-11-30 | 0.2.0 | Added this STATE.md dev map. |

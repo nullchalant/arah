@@ -66,23 +66,41 @@ type TLSInfo struct {
 	DNSNames  []string `json:"dns_names,omitempty"`
 }
 
+// SurfaceEntry is one mapped parameter and its observed reflection behavior.
+// It is the hand-off artifact for a separate control-testing/payload stage.
+type SurfaceEntry struct {
+	URL         string   `json:"url"`
+	Param       string   `json:"param"`
+	Source      string   `json:"source"`             // seed | harvested | guessed | imported
+	Context     string   `json:"context,omitempty"`  // redirect | client-redirect | text | attribute | unquoted | script | style | rcdata | comment | non-html | none
+	Encoding    string   `json:"encoding,omitempty"` // raw | encoded | none
+	Status      int      `json:"status,omitempty"`
+	ContentType string   `json:"content_type,omitempty"`
+	CSP         string   `json:"csp,omitempty"`
+	Proof       string   `json:"proof,omitempty"`
+	Redirect    string   `json:"redirect,omitempty"`
+	FindingID   string   `json:"finding_id,omitempty"`
+	Severity    Severity `json:"severity,omitempty"`
+}
+
 // Report is the full result of one ARAH run.
 type Report struct {
-	Tool       string       `json:"tool"`
-	Target     string       `json:"target"`
-	Host       string       `json:"host"`
-	StartedAt  time.Time    `json:"started_at"`
-	FinishedAt time.Time    `json:"finished_at"`
-	Status     int          `json:"status"`
-	Title      string       `json:"title,omitempty"`
-	Server     string       `json:"server,omitempty"`
-	PoweredBy  string       `json:"powered_by,omitempty"`
-	TLS        *TLSInfo     `json:"tls,omitempty"`
-	Tech       []TechResult `json:"tech"`
-	WAF        []string     `json:"waf,omitempty"`
-	Routes     []string     `json:"routes,omitempty"`
-	Robots     string       `json:"robots,omitempty"`
-	Sitemap    []string     `json:"sitemap,omitempty"`
-	Findings   []Finding    `json:"findings"`
-	Notes      []string     `json:"notes,omitempty"`
+	Tool       string         `json:"tool"`
+	Target     string         `json:"target"`
+	Host       string         `json:"host"`
+	StartedAt  time.Time      `json:"started_at"`
+	FinishedAt time.Time      `json:"finished_at"`
+	Status     int            `json:"status"`
+	Title      string         `json:"title,omitempty"`
+	Server     string         `json:"server,omitempty"`
+	PoweredBy  string         `json:"powered_by,omitempty"`
+	TLS        *TLSInfo       `json:"tls,omitempty"`
+	Tech       []TechResult   `json:"tech"`
+	WAF        []string       `json:"waf,omitempty"`
+	Routes     []string       `json:"routes,omitempty"`
+	Robots     string         `json:"robots,omitempty"`
+	Sitemap    []string       `json:"sitemap,omitempty"`
+	Findings   []Finding      `json:"findings"`
+	Surface    []SurfaceEntry `json:"surface,omitempty"`
+	Notes      []string       `json:"notes,omitempty"`
 }

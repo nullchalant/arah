@@ -37,6 +37,7 @@ type Options struct {
 	RandomAgent bool
 	UA          string
 	Cookie      string
+	Headers     map[string]string // extra headers (e.g. X-Bug-Bounty: handle)
 }
 
 // Available reports whether the nuclei binary is on PATH.
@@ -130,9 +131,9 @@ func parseStats(line string) (cur, total int, matched string, ok bool) {
 	return cur, total, st.Matched, true
 }
 
-// Run executes nuclei against target and returns normalised findings.
-// Findings are streamed to u as they arrive; nuclei's own stats update the bar.
-func Run(target string, techs []model.TechResult, o Options, u *ui.UI) ([]model.Finding, error) {
+// buildArgs assembles the nuclei invocation. Custom headers (bug-bounty
+// identification, auth extras) are forwarded as -H alongside UA/Cookie.
+func buildArgs(target string, techs []model.TechResult, o Options) []string {
 	rate := o.Rate
 	if rate <= 0 {
 		rate = 3
@@ -155,13 +156,25 @@ func Run(target string, techs []model.TechResult, o Options, u *ui.UI) ([]model.
 	if o.Proxy != "" {
 		args = append(args, "-proxy", o.Proxy)
 	}
+	seen := map[string]bool{}
 	if o.RandomAgent {
 		args = append(args, "-random-agent")
+		seen["user-agent"] = true
 	} else if o.UA != "" {
 		args = append(args, "-H", "User-Agent: "+o.UA)
+		seen["user-agent"] = true
 	}
 	if o.Cookie != "" {
 		args = append(args, "-H", "Cookie: "+o.Cookie)
+		seen["cookie"] = true
+	}
+	for k, v := range o.Headers {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" || seen[lk] || strings.ContainsAny(k+v, "\r\n") {
+			continue // skip duplicates and header-injection attempts
+		}
+		seen[lk] = true
+		args = append(args, "-H", k+": "+v)
 	}
 	tags := tagsFor(techs)
 	if len(tags) > 0 {
@@ -169,6 +182,22 @@ func Run(target string, techs []model.TechResult, o Options, u *ui.UI) ([]model.
 	} else {
 		args = append(args, "-tags", "misconfig,exposures,takeovers,tech")
 	}
+	return args
+}
+
+// Run executes nuclei against target and returns normalised findings.
+// Findings are streamed to u as they arrive; nuclei's own stats update the bar.
+func Run(target string, techs []model.TechResult, o Options, u *ui.UI) ([]model.Finding, error) {
+	rate := o.Rate
+	if rate <= 0 {
+		rate = 3
+	}
+	sev := o.Severity
+	if sev == "" {
+		sev = "medium,high,critical"
+	}
+	args := buildArgs(target, techs, o)
+	tags := tagsFor(techs)
 
 	u.Phase("NUCLEI", "hybrid templates · severity "+sev)
 	if len(tags) > 0 {

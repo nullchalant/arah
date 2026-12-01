@@ -1,0 +1,232 @@
+# ARAH Capabilities & Phase Alignment — v0.8.0
+
+This is the map of **what each phase does**, **what it is allowed to do**, and
+**where the boundaries are**. Use it before adding a feature: a phase that answers
+two unrelated questions is how a small scanner turns into a noisy one.
+
+---
+
+## 1. Purpose and non-goals
+
+**Purpose:** assess **one host** with a GET-first, scope-locked pipeline that
+fingerprints, discovers, detects, proves (server-side), and reports — every finding
+with a copy-paste reproduction.
+
+**Non-goals (by design):**
+
+- fleet/multi-host scanning, subdomain enumeration, port scanning;
+- authenticated POST/PUT/DELETE workflows (a cookie/header can be supplied, methods stay GET);
+- exploitation, C2, persistence, WAF bypass;
+- browser execution proof (DOM findings are static leads, not confirmed alerts);
+- DoS / rate abuse.
+
+---
+
+## 2. Pipeline
+
+```
+RECON → FINGERPRINT → [ACTIVE CHECKS] → [SURFACE REFLECTION] → [DOM SURFACE] → [NUCLEI] → REPORT
+          always        -authorized      -authorized            -authorized     optional   always
+                                      (-surface|-xss)          (-domxss)
+```
+
+| Gate | Condition | Default |
+|---|---|---|
+| ACTIVE CHECKS | `-authorized` | off |
+| SURFACE REFLECTION | `-authorized` AND (`-surface` OR `-xss`) | `-surface=true` |
+| DOM SURFACE | `-authorized` AND `-domxss` | `-domxss=true` |
+| NUCLEI | `-nuclei` AND binary on PATH | on |
+| REPORT | always | on |
+
+Phase count in the live UI is computed from the same conditions, so the progress
+header always matches the phases that actually run.
+
+---
+
+## 3. Capability inventory
+
+### RECON (`internal/recon`, always)
+- Root GET: status, title, server headers, body.
+- Same-host route extraction from links (`href`/`src`).
+- `robots.txt` (`Allow`/`Disallow`), `sitemap.xml` (`<loc>`).
+- TLS certificate summary (subject/issuer/validity/SANs).
+- WAF challenge/block detection on the root response.
+
+### FINGERPRINT (`internal/recon`, always)
+- Tech signature DB (servers, CDN/WAF, languages, JS, CMS/frameworks).
+- CDN/WAF names surfaced for report notes and rate caution.
+
+### ACTIVE CHECKS (`internal/checks`, `-authorized`)
+- Header audit (HSTS/CSP/XCTO/XFO/Referrer-Policy/Permissions-Policy).
+- Uncommon/leaky headers (`logged-in-user`, `x-debug-*`, `x-envoy-*`, …).
+- Session-cookie flags (Secure/HttpOnly/SameSite).
+- CORS reflection/wildcard checks (one `Origin` request).
+- `OPTIONS` method advertisement (the only non-GET request in ARAH's own engine).
+- Path probes: built-in generic + per-tech + robots/sitemap + `-wordlist`, capped by `-max-probes`.
+- Content validators (`.env`, `.git/config|HEAD`, manifests, `.htpasswd`, `.npmrc`,
+  `.idea`, `.hg`, backups, `phpinfo`, `server-status`, Swagger/OpenAPI, Actuator,
+  `web.config`, `appsettings.json`, `trace.axd`, Dockerfiles, Telescope, Tomcat,
+  directory listing, WordPress users, `security.txt`).
+- WAF-masked responses are never validated; the client backs off.
+
+### SURFACE REFLECTION (`internal/reflect`, `-authorized` + `-surface`/`-xss`)
+1. **Harvest** — `-u` seed → `-urls`/`-gau` history → root links/GET forms →
+   robots/sitemap → bounded crawl (`-crawl-pages`).
+2. **Discover** — `DefaultParamWords` × discovered paths (word-outer), `-param-words`;
+   root page included; state-changing names skipped.
+3. **Canary** — one inert per-run token per parameter; redirect-shaped params get
+   `https://arah.invalid/<token>` (absolute + protocol-relative).
+4. **Classify** — `Location`/meta-refresh/JS sink, or HTML text/attribute/unquoted/
+   script/style/rcdata/comment; encoding raw vs encoded.
+5. **Prove** — one inert `"'><b id=…>` string; no executing payload.
+6. **Control testing (opt-in)** — `-payloads basic|advanced` / `-payload-file`,
+   context-matched ladder, `-max-payloads`, only on confirmed contexts.
+7. **Map** — one `surface.json` entry per tested parameter.
+
+### DOM SURFACE (`internal/domxss`, `-authorized` + `-domxss`)
+- Inline scripts from root/seed/crawled pages + same-host external scripts.
+- URL sources: `location.search/hash`, `location.href` (read use), `document.URL`,
+  `document.referrer`, `URLSearchParams`, `window.name`.
+- Sinks: `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`,
+  `srcdoc`, jQuery `.html()`, `dangerouslySetInnerHTML`.
+- Flow gate (variable on sink line or ≤3 KB), vendor/minified filtering, navigation
+  assignment excluded.
+- Output: Medium “potential” finding + browser repro URL. **No payload sent.**
+
+### NUCLEI (optional hybrid)
+- Real nuclei engine, tech→`-tags`, severity filter, non-intrusive tag exclusions.
+- Findings normalised into ARAH's model with `Source: nuclei`.
+
+### REPORT (`internal/report`, always)
+- `report.md`, `report.json`, `evidence/<id>.txt`.
+- `surface.json` when the reflection map is non-empty.
+- Severity-sorted findings; dedupe is URL+title (keeps the more severe).
+
+---
+
+## 4. Phase alignment matrix
+
+| Phase | Input | Output | Changes target? | Sends exploit payload? | Confirmation |
+|---|---|---|---|---|---|
+| RECON | base URL, client | headers/body/routes/robots/sitemap/TLS | no | no | observed |
+| FINGERPRINT | root response | tech + WAF list | no | no | signature |
+| ACTIVE CHECKS | recon data, `-wordlist` | exposure/misconfig findings | no (GET + OPTIONS) | no | content validator |
+| SURFACE REFLECTION | seed, URLs, routes, forms | redirect/XSS findings, map | no (GET only) | **opt-in only** | canary + inert proof |
+| DOM SURFACE | root/seed/routes, JS | potential DOM-XSS findings | no (GET only) | no | static flow |
+| NUCLEI | target, tech | template findings | template-dependent | template-dependent | template matcher |
+| REPORT | findings, map | artifacts | no | no | — |
+
+---
+
+## 5. Shared invariants
+
+- **Scope lock:** every request must match the `-u` host; off-host redirects are not
+  followed (`ErrUseLastResponse`).
+- **Global rate limit:** one limiter for all ARAH modules; `-rate` is the ceiling.
+- **WAF-aware:** challenge/block/429/503 responses are discarded, never validated,
+  and trigger polite backoff (`Retry-After` respected).
+- **One UA per run** (`-ua` > `-ua-file` > `-ua-random` > default; `-header User-Agent`
+  overrides and becomes the effective UA), optional proxy.
+- **Custom headers everywhere:** `-header` values are applied to every ARAH request
+  **and** forwarded to nuclei (`-H`) — required for bug-bounty identification headers
+  (`X-Bug-Bounty`, `X-HackerOne-Research`, program-specific names). Newlines rejected.
+  Details: [`HEADERS-AND-IDENTIFICATION.md`](HEADERS-AND-IDENTIFICATION.md).
+- **Every finding has a Repro**; `Source` is `arah` or `nuclei`.
+- **Default is detection-only.** The only phase that sends attacking payloads is the
+  payload ladder, and it is `off` unless explicitly enabled.
+- **UI discipline:** modules never print to stdout directly; they use `ui.*`.
+
+---
+
+## 6. Audit — aligned vs. tensions (v0.8.0)
+
+**Aligned:**
+
+- Phase gates and the UI phase count are derived from the same booleans.
+- Each phase answers one question: *what is it*, *what stack*, *what is exposed*,
+  *where does input land*, *does client JS sink input*, *what external templates say*.
+- Server-side proof and client-side analysis are separate findings with different
+  titles; they do not overwrite each other.
+- The payload ladder is proof-gated, capped, opt-in, and `-authorized`-only.
+- All traffic goes through the same scope/rate/WAF client.
+
+**Tensions / gaps:**
+
+1. **DOM page coverage does not consume reflection-discovered pages.**
+   `domxss` uses recon routes + the seed; `reflect` may crawl paths/parameters that
+   recon never saw. *Recommendation:* export the crawled page URLs in
+   `reflect.Stats` and feed them to `domxss` (small, low-risk change).
+2. **Duplicate crawl fetches.** Both `reflect` and `domxss` fetch up to
+   `-crawl-pages` pages. Budget can reach ~2× the crawl. *Recommendation:* shared
+   page cache module later; document the current cost.
+3. **“GET-only” wording.** ACTIVE CHECKS sends one `OPTIONS`. The accurate phrasing
+   is “GET-first (+ a single OPTIONS probe)”. *Recommendation:* adjust README tagline.
+4. **Nuclei is outside ARAH's method guarantee.** Its templates may use non-GET
+   requests. Already documented; keep the non-intrusive tags/severity filters.
+5. **Payload ladder can send `alert()` payloads.** They are inert server-side but
+   executing in a browser; keep default `off` and authorized-only.
+6. **`surface.json` covers server-side reflection only.** DOM findings live in
+   `report.json`. *Recommendation:* either keep (intentional separation) or add a
+   future `dom_surface.json` with `context: dom`.
+7. **Same page, two findings.** A page with both a reflected and a DOM sink yields
+   two differently-titled findings. Intentional: different root causes.
+
+**Verdict:** the phases are aligned and the tool's purpose is intact — detection by
+default, mapping artifacts additive, exploitation explicitly opt-in. The only gap
+worth fixing next is #1 (DOM should see reflection-discovered pages); #2–#4 are
+documentation/optimization, #5–#7 are deliberate boundaries.
+
+---
+
+## 7. Run modes
+
+```bash
+# passive
+arah -u https://target
+
+# authorized default: checks + reflection + DOM (no payloads)
+arah -u https://target --authorized
+
+# minimal: path checks only
+arah -u https://target --authorized -surface=false -domxss=false
+
+# XSS focus: discovery + server-side proof + DOM analysis
+arah -u 'https://target/blog?q=' --authorized -xss
+
+# mapping artifact for a separate control-testing stage
+arah -u https://target --authorized -xss -o out/
+# → out/surface.json
+
+# opt-in control testing on confirmed server-side contexts
+arah -u 'https://target/blog?q=' --authorized -xss -payloads basic
+
+# no external engine
+arah -u https://target --authorized -nuclei=false
+```
+
+---
+
+## 8. Request budget (defaults)
+
+| Phase | Requests |
+|---|---|
+| RECON | 3 (root, robots, sitemap) |
+| ACTIVE CHECKS | 4 generic + ≤ `-max-probes` (120) |
+| SURFACE REFLECTION | ≤ `-crawl-pages` (5) + endpoints × (1–4) + ladder ≤ `-max-payloads` |
+| DOM SURFACE | seed (≤1) + ≤ `-crawl-pages` (5) + ≤ 10 scripts |
+| NUCLEI | external engine |
+
+All requests share the global rate limiter; WAF responses widen the gap.
+
+---
+
+## 9. Change-control checklist for a new phase
+
+1. It must answer **one** new question that no existing phase answers.
+2. Gate it behind `-authorized` if it sends anything beyond the reconnaissance GETs.
+3. Use the shared `httpx.Client` (scope, rate, WAF) — no side channels.
+4. Return `[]model.Finding` + a `Stats` struct; every finding needs a `Repro`.
+5. Give it a distinct `Category` and `ID` prefix.
+6. If it can send payloads, make it opt-in, cap it, and gate it on a confirmed context.
+7. Add negative tests (encoded/filtered/WAF/vendor) as carefully as positive ones.
+8. Update: `STATE.md` symbol map, this file, README flags, and the methodology doc.

@@ -6,6 +6,7 @@ package wordlists
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -138,6 +139,49 @@ var ByTech = map[string][]string{
 	"jenkins": {
 		"/script", "/manage", "/api/json", "/computer/", "/credentials/", "/configure",
 	},
+}
+
+// LoadLines reads one item per line (URLs, parameter names, …): blank lines and
+// '#' comments are skipped, entries are de-duplicated and capped. "-" reads stdin
+// and fails fast when stdin is a terminal (otherwise it would block on EOF).
+func LoadLines(path string, max int) ([]string, error) {
+	var b []byte
+	var err error
+	if path == "-" {
+		if fi, serr := os.Stdin.Stat(); serr == nil && fi.Mode()&os.ModeCharDevice != 0 {
+			return nil, fmt.Errorf("stdin is a terminal — pipe input (e.g. gau host | arah … -urls -) or pass a file")
+		}
+		b, err = io.ReadAll(io.LimitReader(os.Stdin, 4<<20+1))
+	} else {
+		b, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > 4<<20 {
+		return nil, fmt.Errorf("file too large (max 4 MiB)")
+	}
+	if max <= 0 {
+		max = 20000
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || len(line) > 2048 {
+			continue
+		}
+		key := strings.ToLower(line)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, line)
+		if len(out) >= max {
+			break
+		}
+	}
+	return out, nil
 }
 
 // LoadFile reads user-supplied probe paths: one path per line, '#' comments and

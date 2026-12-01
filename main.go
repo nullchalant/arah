@@ -14,27 +14,31 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/nullchalant/arah/internal/checks"
+	"github.com/nullchalant/arah/internal/domxss"
 	"github.com/nullchalant/arah/internal/httpx"
 	"github.com/nullchalant/arah/internal/model"
 	"github.com/nullchalant/arah/internal/nuclei"
 	"github.com/nullchalant/arah/internal/recon"
+	"github.com/nullchalant/arah/internal/reflect"
 	"github.com/nullchalant/arah/internal/report"
 	"github.com/nullchalant/arah/internal/ui"
 	"github.com/nullchalant/arah/internal/wordlists"
 )
 
 const (
-	version   = "0.4.2"
+	version   = "0.8.2"
 	name      = "ARAH"
 	expanded  = "Adaptive Recon & Assessment Harness"
 	author    = "nullchalant"
@@ -44,7 +48,7 @@ const (
 
 func main() {
 	var (
-		target     = flag.String("u", "", "target URL, single host (e.g. https://example.com)")
+		target     = flag.String("u", "", "target URL or host (path/query is used as a seed endpoint)")
 		rate       = flag.Int("rate", 3, "max requests/sec")
 		sev        = flag.String("severity", "medium,high,critical", "nuclei severities to run")
 		useNuclei  = flag.Bool("nuclei", true, "run nuclei if installed (hybrid mode)")
@@ -63,14 +67,38 @@ func main() {
 		jsonOut    = flag.Bool("json", false, "print the report JSON to stdout")
 		noColor    = flag.Bool("no-color", false, "disable ANSI colours in the live UI")
 		maxProbes  = flag.Int("max-probes", 120, "hard cap on probe paths per run (10-1000)")
+		surface    = flag.Bool("surface", true, "run the reflection pass (open redirect + reflected XSS) with -authorized")
+		xssMode    = flag.Bool("xss", false, "XSS-focused pass: discover params on paths (common names + GAU URLs), XSS proofs only")
+		gauFlag    = flag.Bool("gau", false, "collect historical URLs with the local gau binary (if installed)")
+		crawlPages = flag.Int("crawl-pages", 5, "pages to crawl for links/forms in the reflection pass (1-50)")
+		maxParams  = flag.Int("max-params", 40, "max parameterized endpoints probed by the reflection pass (5-200)")
+		payloads   = flag.String("payloads", "off", "opt-in XSS payload ladder: off|basic|advanced (needs -authorized)")
+		maxPayload = flag.Int("max-payloads", 6, "max payloads per confirmed reflection context (1-50)")
+		domxssFlag = flag.Bool("domxss", true, "static DOM-XSS check: URL sources → HTML sinks in JS (needs -authorized)")
 	)
+	var urlFiles, paramFiles, payloadFiles []string
+	flag.Func("urls", "GAU/waybackurls/katana URL list file, one URL per line ('-' = stdin, repeatable)", func(v string) error {
+		urlFiles = append(urlFiles, v)
+		return nil
+	})
+	flag.Func("param-words", "parameter-name file for discovery, one per line (repeatable)", func(v string) error {
+		paramFiles = append(paramFiles, v)
+		return nil
+	})
+	flag.Func("payload-file", "custom XSS payloads, one per line ({{TOKEN}} substituted; repeatable)", func(v string) error {
+		payloadFiles = append(payloadFiles, v)
+		return nil
+	})
 	var wordFiles []string
 	flag.Func("wordlist", "extra probe paths file, one per line, '#' comments (repeatable)", func(v string) error {
 		wordFiles = append(wordFiles, v)
 		return nil
 	})
 	hdrs := map[string]string{}
-	flag.Func("header", "extra header 'Key: Value' (repeatable)", func(v string) error {
+	flag.Func("header", "extra header 'Key: Value' (repeatable; sent to checks AND nuclei)", func(v string) error {
+		if strings.ContainsAny(v, "\r\n") {
+			return fmt.Errorf("header must not contain newlines")
+		}
 		i := strings.Index(v, ":")
 		if i <= 0 {
 			return fmt.Errorf("header must be 'Key: Value'")
@@ -84,7 +112,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	base, host, err := normalize(*target)
+	base, host, seed, err := normalize(*target)
 	if err != nil {
 		fmt.Println("bad target:", err)
 		os.Exit(2)
@@ -121,6 +149,14 @@ func main() {
 	if ua == "" {
 		ua = defaultUA
 	}
+	// A User-Agent supplied via -header is what httpx actually sends; make it
+	// the effective UA so nuclei and the banner stay consistent.
+	if v := headerValue(hdrs, "User-Agent"); v != "" {
+		ua = v
+		if uaLooksMalformed(v) {
+			prog.Warn("header User-Agent looks malformed — use a full browser/identifier UA")
+		}
+	}
 	badUA := *uaFlag != "" && uaLooksMalformed(*uaFlag)
 
 	// Custom probe paths (repeatable -wordlist); built-ins stay the default.
@@ -136,6 +172,118 @@ func main() {
 			continue
 		}
 		extraPaths = append(extraPaths, ps...)
+	}
+
+	// GAU-style URL feed: -urls files (+ optional local gau binary).
+	var feedURLs []string
+	for _, f := range urlFiles {
+		if f == "-" {
+			prog.Info("urls: reading from stdin (pipe gau output; Ctrl-D to finish)")
+		}
+		lines, lerr := wordlists.LoadLines(f, 20000)
+		if lerr != nil {
+			prog.Warn("urls %q: %v", f, lerr)
+			continue
+		}
+		feedURLs = append(feedURLs, lines...)
+	}
+	if *gauFlag {
+		prog.Info("gau: collecting historical URLs for %s …", host)
+		gu, gerr := gauURLs(host)
+		if gerr != nil {
+			prog.Warn("gau: %v — continuing without it", gerr)
+		} else {
+			prog.Info("gau: %d historical URL(s) collected", len(gu))
+			feedURLs = append(feedURLs, gu...)
+		}
+	}
+	if len(feedURLs) > 5000 {
+		prog.Warn("urls: %d entries loaded — capped at 5000", len(feedURLs))
+		feedURLs = feedURLs[:5000]
+	}
+
+	// Parameter names for discovery (XSS mode or an explicit -param-words file).
+	xssOn := *authorized && *xssMode
+	var paramWords []string
+	if xssOn || len(paramFiles) > 0 {
+		paramWords = append(paramWords, reflect.DefaultParamWords...)
+		have := map[string]bool{}
+		for _, w := range paramWords {
+			have[strings.ToLower(w)] = true
+		}
+		for _, f := range paramFiles {
+			lines, lerr := wordlists.LoadLines(f, 500)
+			if lerr != nil {
+				prog.Warn("param-words %q: %v", f, lerr)
+				continue
+			}
+			for _, w := range lines {
+				w = strings.TrimSpace(w)
+				if !validParamName(w) || have[strings.ToLower(w)] {
+					continue
+				}
+				have[strings.ToLower(w)] = true
+				paramWords = append(paramWords, w)
+			}
+		}
+		if len(paramWords) > 200 {
+			prog.Warn("param-words: %d names loaded — capped at 200", len(paramWords))
+			paramWords = paramWords[:200]
+		}
+	}
+
+	// Opt-in payload ladder (phase 2 control testing; authorized only).
+	payloadLevel := strings.ToLower(strings.TrimSpace(*payloads))
+	switch payloadLevel {
+	case "", "off":
+		payloadLevel = "off"
+	case "basic", "advanced":
+	default:
+		prog.Warn("payloads: unknown level %q (use off|basic|advanced) — disabled", *payloads)
+		payloadLevel = "off"
+	}
+	if payloadLevel != "off" && !*authorized {
+		prog.Warn("-payloads needs -authorized; payload ladder disabled")
+		payloadLevel = "off"
+	}
+	var customPayloads []string
+	for _, f := range payloadFiles {
+		lines, lerr := wordlists.LoadLines(f, 500)
+		if lerr != nil {
+			prog.Warn("payload-file %q: %v", f, lerr)
+			continue
+		}
+		for _, p := range lines {
+			if p = strings.TrimSpace(p); p != "" {
+				customPayloads = append(customPayloads, p)
+			}
+		}
+	}
+	if len(customPayloads) > 200 {
+		prog.Warn("payload-file: %d payloads loaded — capped at 200", len(customPayloads))
+		customPayloads = customPayloads[:200]
+	}
+	if len(customPayloads) > 0 && !*authorized {
+		prog.Warn("-payload-file needs -authorized; custom payloads disabled")
+		customPayloads = nil
+	}
+	if *maxPayload < 1 {
+		*maxPayload = 1
+	}
+	if *maxPayload > 50 {
+		*maxPayload = 50
+	}
+
+	// A path/query in -u is a seed endpoint for the reflection pass.
+	if seed != "" {
+		prog.Info("seed endpoint: %s", seed)
+	}
+
+	if *crawlPages < 1 {
+		*crawlPages = 1
+	}
+	if *crawlPages > 50 {
+		*crawlPages = 50
 	}
 
 	client, err := httpx.New(httpx.Options{
@@ -154,9 +302,18 @@ func main() {
 		os.Exit(2)
 	}
 
-	// Phase count: recon, fingerprint, report (+ active checks, + nuclei).
+	// Phase count: recon, fingerprint, report (+ active checks, + reflection,
+	// + DOM surface, + nuclei).
+	surfaceOn := *authorized && (*surface || *xssMode)
+	domOn := *authorized && *domxssFlag
 	phases := 3
 	if *authorized {
+		phases++
+	}
+	if surfaceOn {
+		phases++
+	}
+	if domOn {
 		phases++
 	}
 	nucleiOn := *useNuclei && nuclei.Available()
@@ -183,6 +340,12 @@ func main() {
 	} else {
 		prog.Info("passive mode — recon + fingerprint only (-authorized enables active checks)")
 	}
+	if *xssMode && !*authorized {
+		prog.Warn("-xss needs -authorized; the reflection pass stays off")
+	}
+	if xssOn {
+		prog.Info("xss mode: param discovery on discovered paths · %d imported URL(s)", len(feedURLs))
+	}
 	if badUA {
 		prog.Warn("user-agent %q looks malformed — use -ua-random or a full browser UA", *uaFlag)
 	}
@@ -191,6 +354,12 @@ func main() {
 	}
 	if *maxProbes > 1000 {
 		*maxProbes = 1000
+	}
+	if *maxParams < 5 {
+		*maxParams = 5
+	}
+	if *maxParams > 200 {
+		*maxParams = 200
 	}
 	if len(extraPaths) > 0 {
 		prog.Info("custom wordlist: %d path(s) from %d file(s)", len(extraPaths), len(wordFiles))
@@ -225,8 +394,61 @@ func main() {
 		reachable = append(reachable, r...)
 	}
 
+	surfaceStats := reflect.Stats{}
+	surfaceFindings := 0
+	if surfaceOn {
+		sf, st := reflect.Run(client, reflect.Input{
+			Base:           base,
+			UA:             ua,
+			Routes:         info.Routes,
+			Sitemap:        info.Sitemap,
+			RootBody:       info.Body,
+			Seed:           seed,
+			URLs:           feedURLs,
+			ParamWords:     paramWords,
+			XSSOnly:        xssOn,
+			PayloadLevel:   payloadLevel,
+			CustomPayloads: customPayloads,
+			MaxPayloads:    *maxPayload,
+			MaxParams:      *maxParams,
+			MaxPages:       *crawlPages,
+			UI:             prog,
+		})
+		findings = append(findings, sf...)
+		surfaceStats = st
+		surfaceFindings = len(sf)
+	}
+
+	domStats := domxss.Stats{}
+	domFindings := 0
+	if domOn {
+		df, ds := domxss.Run(client, domxss.Input{
+			Base:       base,
+			UA:         ua,
+			Seed:       seed,
+			Routes:     info.Routes,
+			RootBody:   info.Body,
+			MaxPages:   *crawlPages,
+			MaxScripts: 10,
+			UI:         prog,
+		})
+		findings = append(findings, df...)
+		domStats = ds
+		domFindings = len(df)
+	}
+
 	var notes []string
 	notes = append(notes, info.Notes...)
+	if surfaceOn {
+		notes = append(notes, fmt.Sprintf(
+			"surface reflection: %d endpoint(s) (%d guessed), %d probe(s), %d skipped (state-changing params), %d finding(s).",
+			surfaceStats.Endpoints, surfaceStats.Discovered, surfaceStats.Probes, surfaceStats.Skipped, surfaceFindings))
+	}
+	if domOn {
+		notes = append(notes, fmt.Sprintf(
+			"dom surface: %d page(s), %d external script(s), %d potential DOM-XSS finding(s) — confirm execution in a browser.",
+			domStats.Pages, domStats.Scripts, domFindings))
+	}
 	if !*authorized {
 		notes = append(notes, "Passive only (no -authorized): recon + tech-detect only. Nothing was fuzzed.")
 	}
@@ -242,8 +464,9 @@ func main() {
 				Severity:    *sev,
 				Proxy:       *proxyFlag,
 				RandomAgent: *uaRandom,
-				UA:          *uaFlag,
+				UA:          ua,
 				Cookie:      *cookieFlag,
+				Headers:     hdrs,
 			}, prog)
 			if err != nil {
 				prog.Warn("nuclei: %v", err)
@@ -296,7 +519,7 @@ func main() {
 		Status: info.Status, Title: info.Title, Server: info.Server, PoweredBy: info.PoweredBy,
 		TLS: info.TLS, Tech: info.Tech,
 		Routes: info.Routes, Robots: info.Robots, Sitemap: info.Sitemap,
-		Findings: findings, Notes: notes,
+		Findings: findings, Surface: surfaceStats.Map, Notes: notes,
 		WAF: wafFromTech(info.Tech),
 	}
 
@@ -311,6 +534,9 @@ func main() {
 		os.Exit(1)
 	}
 	prog.OK("wrote %d finding(s) → %s", len(findings), *outdir)
+	if len(surfaceStats.Map) > 0 {
+		prog.OK("surface map: %d parameter(s) → %s/surface.json", len(surfaceStats.Map), *outdir)
+	}
 
 	prog.Finish()
 
@@ -325,17 +551,20 @@ func main() {
 	}
 }
 
-func normalize(t string) (base, host string, err error) {
+// normalize returns the scope base (scheme://host), the host, and an optional
+// seed URL. A path/query in -u becomes a seed endpoint for the reflection pass
+// (scope stays pinned to the host).
+func normalize(t string) (base, host, seed string, err error) {
 	t = strings.TrimSpace(t)
 	if !strings.Contains(t, "://") {
 		t = "https://" + t
 	}
 	u, err := url.Parse(t)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if u.Hostname() == "" {
-		return "", "", fmt.Errorf("no host in %q", t)
+		return "", "", "", fmt.Errorf("no host in %q", t)
 	}
 	scheme := u.Scheme
 	if scheme != "http" && scheme != "https" {
@@ -343,7 +572,13 @@ func normalize(t string) (base, host string, err error) {
 	}
 	host = u.Hostname()
 	base = scheme + "://" + u.Host
-	return base, host, nil
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+		su := *u
+		su.Scheme = scheme
+		su.Fragment = ""
+		seed = su.String()
+	}
+	return base, host, seed, nil
 }
 
 func wafFromTech(techs []model.TechResult) []string {
@@ -394,6 +629,16 @@ func dedupeFindings(fs []model.Finding) ([]model.Finding, int) {
 	return out, removed
 }
 
+// headerValue returns the value of key (case-insensitive) from -header flags.
+func headerValue(h map[string]string, key string) string {
+	for k, v := range h {
+		if strings.EqualFold(strings.TrimSpace(k), key) {
+			return v
+		}
+	}
+	return ""
+}
+
 func sanitizeHost(h string) string {
 	var b strings.Builder
 	for _, r := range h {
@@ -404,4 +649,54 @@ func sanitizeHost(h string) string {
 		}
 	}
 	return b.String()
+}
+
+// gauURLs runs the optional local gau binary (-gau) and returns historical
+// URLs; ARAH itself stays free of third-party API dependencies.
+func gauURLs(host string) ([]string, error) {
+	if _, err := exec.LookPath("gau"); err != nil {
+		return nil, fmt.Errorf("gau not found in PATH")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gau", "--threads", "2", host).Output()
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, fmt.Errorf("timed out after 90s")
+		}
+		return nil, err
+	}
+	if len(out) > 8<<20 {
+		out = out[:8<<20]
+	}
+	seen := map[string]bool{}
+	var urls []string
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || !strings.Contains(line, "://") || seen[line] {
+			continue
+		}
+		seen[line] = true
+		urls = append(urls, line)
+		if len(urls) >= 5000 {
+			break
+		}
+	}
+	return urls, nil
+}
+
+// validParamName keeps discovery names shell/URL-safe.
+func validParamName(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '_' || r == '-' || r == '.' || r == '[' || r == ']':
+		default:
+			return false
+		}
+	}
+	return true
 }

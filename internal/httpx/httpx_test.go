@@ -33,6 +33,34 @@ func newTestClient(t *testing.T, perSec int) (*Client, string) {
 	return c, srv.URL
 }
 
+func TestCustomHeadersSent(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("X-Bug-Bounty")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(Options{
+		PerSec:    1000,
+		UA:        "test",
+		ScopeHost: u.Hostname(),
+		Headers:   map[string]string{"X-Bug-Bounty": "hunter"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Get(srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	if got != "hunter" {
+		t.Fatalf("X-Bug-Bounty = %q, want hunter", got)
+	}
+}
+
 func TestThrottleTriggersBackoff(t *testing.T) {
 	c, base := newTestClient(t, 1000)
 	before := c.MinGap()

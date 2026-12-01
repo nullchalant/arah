@@ -3,6 +3,8 @@
 #
 #   ./install.sh                 # build + nuclei (if missing) + nuclei templates
 #   ./install.sh --with-httpx    # also install httpx (fleet recon companion)
+#   ./install.sh --with-gau      # also install gau (historical URLs for -gau)
+#   ./install.sh --with-dalfox   # also install dalfox (headless DOM verification)
 #   ./install.sh --no-nuclei     # build only
 #   ./install.sh --help
 #
@@ -17,6 +19,8 @@ cd "$REPO_DIR"
 # ---- options ---------------------------------------------------------------
 WITH_NUCLEI=1
 WITH_HTTPX=0
+WITH_GAU=0
+WITH_DALFOX=0
 UPDATE_TEMPLATES=1
 SKIP_BUILD=0
 INSTALL_GO=0
@@ -32,6 +36,8 @@ Usage: ./install.sh [options]
 
 Options:
   --with-httpx       Also install httpx (optional companion; ARAH does not need it)
+  --with-gau         Also install gau (historical URL collection for -gau)
+  --with-dalfox      Also install dalfox (headless DOM-XSS verification suggestion)
   --no-nuclei        Skip nuclei installation/check
   --no-templates     Skip `nuclei -update-templates`
   --skip-build       Do not build the ARAH binary
@@ -50,6 +56,8 @@ EOF
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--with-httpx) WITH_HTTPX=1 ;;
+	--with-gau) WITH_GAU=1 ;;
+	--with-dalfox) WITH_DALFOX=1 ;;
 	--no-nuclei) WITH_NUCLEI=0 ;;
 	--no-templates) UPDATE_TEMPLATES=0 ;;
 	--skip-build) SKIP_BUILD=1 ;;
@@ -119,13 +127,20 @@ if grep -q 'version[[:space:]]*=' main.go 2>/dev/null; then
 	ARAH_VER="$(sed -nE 's/.*version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' main.go | head -n1)"
 fi
 
+# Go minimum comes from go.mod so the installer never drifts from the module.
+GO_MIN_REQ="1.21"
+if [ -f go.mod ]; then
+	gomodver="$(sed -nE 's/^go[[:space:]]+([0-9]+\.[0-9]+).*/\1/p' go.mod | head -n1)"
+	[ -n "$gomodver" ] && GO_MIN_REQ="$gomodver"
+fi
+
 # ---- Go --------------------------------------------------------------------
 need_go() {
 	if command -v go >/dev/null 2>&1; then
 		return 0
 	fi
 	if [ "$INSTALL_GO" != 1 ]; then
-		die "Go not found. Install Go >= 1.21 (https://go.dev/dl/) or rerun with --install-go"
+		die "Go not found. Install Go >= $GO_MIN_REQ (https://go.dev/dl/) or rerun with --install-go"
 	fi
 	install_go_bootstrap
 }
@@ -181,13 +196,15 @@ GV="${GOVER_STR#go}"
 GMAJ="${GV%%.*}"
 GREST="${GV#*.}"
 GMIN="${GREST%%.*}"
+REQ_MAJ="${GO_MIN_REQ%%.*}"
+REQ_MIN="${GO_MIN_REQ#*.}"
 case "$GMAJ$GMIN" in
 *[!0-9]*)
 	[ "$GOVER_STR" = "<dry-run>" ] || warn "could not parse Go version: $GOVER_STR"
 	;;
 *)
-	if [ "$GMAJ" -lt 1 ] || { [ "$GMAJ" -eq 1 ] && [ "$GMIN" -lt 21 ]; }; then
-		die "Go >= 1.21 required (found $GOVER_STR)"
+	if [ "$GMAJ" -lt "$REQ_MAJ" ] || { [ "$GMAJ" -eq "$REQ_MAJ" ] && [ "$GMIN" -lt "$REQ_MIN" ]; }; then
+		die "Go >= $GO_MIN_REQ required (go.mod) — found $GOVER_STR"
 	fi
 	;;
 esac
@@ -195,7 +212,7 @@ ok "go $GOVER_STR"
 
 # ---- nuclei ----------------------------------------------------------------
 NUCLEI_PATH=""
-install_pd_tool() { # $1 = module path, $2 = binary name
+install_go_tool() { # $1 = module path, $2 = binary name
 	local mod="$1" bin="$2" gobin
 	gobin="$(go env GOPATH)/bin"
 	run go install "${mod}@latest"
@@ -217,7 +234,7 @@ if [ "$WITH_NUCLEI" = 1 ]; then
 		ok "nuclei already installed: $NUCLEI_PATH"
 	else
 		info "installing nuclei (go install projectdiscovery/nuclei/v3@latest)"
-		NUCLEI_PATH="$(install_pd_tool github.com/projectdiscovery/nuclei/v3/cmd/nuclei nuclei | tail -n1)"
+		NUCLEI_PATH="$(install_go_tool github.com/projectdiscovery/nuclei/v3/cmd/nuclei nuclei | tail -n1)"
 		ok "nuclei installed: $NUCLEI_PATH"
 	fi
 
@@ -246,7 +263,7 @@ if [ "$WITH_HTTPX" = 1 ]; then
 		ok "httpx already installed: $HTTPX_PATH"
 	else
 		info "installing httpx (optional fleet-recon companion)"
-		HTTPX_PATH="$(install_pd_tool github.com/projectdiscovery/httpx/cmd/httpx httpx | tail -n1)"
+		HTTPX_PATH="$(install_go_tool github.com/projectdiscovery/httpx/cmd/httpx httpx | tail -n1)"
 		ok "httpx installed: $HTTPX_PATH"
 	fi
 	if [ -n "$HTTPX_PATH" ] && [ "$DRY_RUN" != 1 ]; then
@@ -255,6 +272,44 @@ if [ "$WITH_HTTPX" = 1 ]; then
 	fi
 else
 	info "httpx skipped (optional companion — pass --with-httpx to install; ARAH has its own HTTP engine)"
+fi
+
+# ---- gau (optional: -gau URL collection) -----------------------------------
+GAU_PATH=""
+if [ "$WITH_GAU" = 1 ]; then
+	if command -v gau >/dev/null 2>&1 && [ "$UPDATE_TOOLS" != 1 ]; then
+		GAU_PATH="$(command -v gau)"
+		ok "gau already installed: $GAU_PATH"
+	else
+		info "installing gau (historical URL collection for -gau)"
+		GAU_PATH="$(install_go_tool github.com/lc/gau/v2/cmd/gau gau | tail -n1)"
+		ok "gau installed: $GAU_PATH"
+	fi
+	if [ -n "$GAU_PATH" ] && [ "$DRY_RUN" != 1 ]; then
+		gver="$("$GAU_PATH" --version 2>/dev/null | head -n1 || true)"
+		[ -n "$gver" ] && ok "gau version: $gver"
+	fi
+else
+	info "gau skipped (optional — pass --with-gau; -gau stays disabled)"
+fi
+
+# ---- dalfox (optional: headless DOM-XSS verification) ----------------------
+DALFOX_PATH=""
+if [ "$WITH_DALFOX" = 1 ]; then
+	if command -v dalfox >/dev/null 2>&1 && [ "$UPDATE_TOOLS" != 1 ]; then
+		DALFOX_PATH="$(command -v dalfox)"
+		ok "dalfox already installed: $DALFOX_PATH"
+	else
+		info "installing dalfox (optional headless DOM verification)"
+		DALFOX_PATH="$(install_go_tool github.com/hahwul/dalfox/v2 dalfox | tail -n1)"
+		ok "dalfox installed: $DALFOX_PATH"
+	fi
+	if [ -n "$DALFOX_PATH" ] && [ "$DRY_RUN" != 1 ]; then
+		dver="$("$DALFOX_PATH" version 2>/dev/null | head -n1 || true)"
+		[ -n "$dver" ] && ok "dalfox version: $dver"
+	fi
+else
+	info "dalfox skipped (optional — pass --with-dalfox for DOM verification)"
 fi
 
 # ---- build ARAH ------------------------------------------------------------
@@ -298,9 +353,12 @@ if [ "$WITH_NUCLEI" = 1 ]; then
 	printf '  templates %s\n' "$tstate"
 fi
 printf '  httpx     %s\n' "$([ "$WITH_HTTPX" = 1 ] && echo "${HTTPX_PATH:-<not found>}" || echo 'skipped (optional)')"
+printf '  gau       %s\n' "$([ "$WITH_GAU" = 1 ] && echo "${GAU_PATH:-<not found>}" || echo 'skipped (optional)')"
+printf '  dalfox    %s\n' "$([ "$WITH_DALFOX" = 1 ] && echo "${DALFOX_PATH:-<not found>}" || echo 'skipped (optional)')"
 echo
 printf '%snext:%s\n' "$C_INFO" "$C_RST"
 printf '  %s./arah -u https://your-target -nuclei=false          # passive%s\n' "$C_DIM" "$C_RST"
-printf '  %s./arah -u https://your-target --authorized -rate 2   # active checks%s\n' "$C_DIM" "$C_RST"
+printf '  %s./arah -u https://your-target --authorized -rate 2   # checks + reflection + DOM%s\n' "$C_DIM" "$C_RST"
+printf '  %s./arah -u "https://your-target/blog?q=" --authorized -xss  # XSS focus%s\n' "$C_DIM" "$C_RST"
 printf '  %s./arah -h                                            # all flags%s\n' "$C_DIM" "$C_RST"
 printf '\n%sOnly test systems you are authorized to assess.%s\n' "$C_WARN" "$C_RST"

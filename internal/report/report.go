@@ -42,6 +42,12 @@ func Write(outdir string, rep model.Report) (mdPath, jsonPath string, err error)
 		_ = os.WriteFile(filepath.Join(evDir, name), []byte(f.Evidence), 0o644)
 	}
 
+	// Machine-readable surface map for a separate control-testing/payload stage.
+	if len(rep.Surface) > 0 {
+		sb, _ := json.MarshalIndent(rep.Surface, "", "  ")
+		_ = os.WriteFile(filepath.Join(outdir, "surface.json"), sb, 0o644)
+	}
+
 	mdPath = filepath.Join(outdir, "report.md")
 	if err = os.WriteFile(mdPath, []byte(buildMD(rep)), 0o644); err != nil {
 		return "", "", err
@@ -99,6 +105,24 @@ func buildMD(rep model.Report) string {
 		}
 		if f.Repro != "" {
 			fmt.Fprintf(&b, "\n**Repro**\n\n```bash\n%s\n```\n", f.Repro)
+		}
+		b.WriteString("\n")
+	}
+
+	if len(rep.Surface) > 0 {
+		fmt.Fprintf(&b, "## Surface map (%d parameter(s))\n\n", len(rep.Surface))
+		fmt.Fprintf(&b, "Machine-readable map for a control-testing pass: `surface.json`.\n\n")
+		fmt.Fprintf(&b, "| Param | Context | Encoding | Source | URL |\n|---|---|---|---|---|\n")
+		limit := len(rep.Surface)
+		if limit > 40 {
+			limit = 40
+		}
+		for _, s := range rep.Surface[:limit] {
+			fmt.Fprintf(&b, "| `%s` | %s | %s | %s | `%s` |\n",
+				s.Param, s.Context, s.Encoding, s.Source, strings.ReplaceAll(s.URL, "|", "%7C"))
+		}
+		if len(rep.Surface) > limit {
+			fmt.Fprintf(&b, "\n_… %d more in `surface.json`._\n", len(rep.Surface)-limit)
 		}
 		b.WriteString("\n")
 	}

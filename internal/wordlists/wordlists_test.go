@@ -54,6 +54,39 @@ func TestLoadFileMissing(t *testing.T) {
 	}
 }
 
+func TestLoadLines(t *testing.T) {
+	p := writeTemp(t, `# raw URL list (gau-style)
+https://target.example/blog?q=1
+
+https://target.example/blog?q=1
+https://target.example/search?s=abc
+q
+search
+`)
+	got, err := LoadLines(p, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("LoadLines = %v, want 4 deduped entries", got)
+	}
+	if got[0] != "https://target.example/blog?q=1" || got[3] != "search" {
+		t.Errorf("unexpected order/content: %v", got)
+	}
+
+	capped, err := LoadLines(p, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(capped) != 2 {
+		t.Errorf("cap not enforced: %v", capped)
+	}
+
+	if _, err := LoadLines(filepath.Join(t.TempDir(), "missing.txt"), 10); err == nil {
+		t.Error("expected error for missing file")
+	}
+}
+
 func TestForTechFrameworkLists(t *testing.T) {
 	got := ForTech([]model.TechResult{{Name: "Spring Boot"}, {Name: "Laravel"}, {Name: "Flask"}})
 	joined := strings.Join(got, ",")

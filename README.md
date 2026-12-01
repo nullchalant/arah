@@ -12,8 +12,9 @@ emits a Markdown + JSON report where **every finding carries a copy‑paste repr
 > ⚠️ Use only against systems you are **authorized** to test. ARAH is scope‑locked, rate‑limited
 > and **GET‑only** by default — but authorization is still your responsibility.
 
-> **Status:** feature‑frozen at **v0.4.2** (2026‑11‑30). Maintenance only — fixes, wordlist/signature
-> updates and docs. Keeping it small, fast and quiet is the point.
+> **Status:** **v0.8.2** (2026‑12‑01) — installer updated: Go minimum comes from
+> `go.mod`, and `--with-gau` / `--with-dalfox` cover the new optional stages.
+> Header forwarding, DOM‑XSS pass, `surface.json`, and the payload ladder remain.
 
 ## Author & canonical repository
 
@@ -49,6 +50,12 @@ Most tooling is built for *breadth* (scan a thousand hosts). ARAH is built for *
 - **Own wordlists** selected per detected techstack (only probes what's relevant).
 - **Hybrid nuclei**: reuses the real nuclei engine (never reimplements matchers/DSL).
 - **Detect + repro**, not blind exploitation — output is evidence + a `curl` you run yourself.
+- **Reflection‑first**: harvest parameters, send one inert canary, classify where it lands, then
+  prove only the exploit the reflection permits (open redirect / reflected XSS).
+- **Surface discovery**: GAU/waybackurls/katana URL lists, a bounded crawl, and Arjun‑lite
+  parameter guessing so unlinked endpoints like `/blog?q=` are still tested.
+- **DOM‑XSS awareness**: static source→sink analysis of inline and same‑host scripts —
+  catches client‑side XSS that server‑side reflection can never see.
 - Zero dependencies: `go build` → one static binary.
 
 ---
@@ -64,24 +71,29 @@ git clone <your-repo> arah && cd arah
 
 The installer:
 
-- checks Go (≥ 1.21) and builds `arah` (optional `--install-go` bootstraps Go into `~/.local/go`);
+- checks Go against the version declared in `go.mod` (currently 1.26) and builds `arah`
+  (optional `--install-go` bootstraps Go into `~/.local/go`);
 - installs **nuclei** via `go install` if it is missing, updates its templates;
 - leaves **httpx** optional (`--with-httpx`) — ARAH has its own HTTP engine; httpx is only a
-  fleet-recon companion if you want to feed per-host targets in.
+  fleet-recon companion if you want to feed per-host targets in;
+- leaves **gau** optional (`--with-gau`) — feeds historical URLs to `-gau`/`-urls`;
+- leaves **dalfox** optional (`--with-dalfox`) — suggested for headless DOM‑XSS verification.
 
 ```bash
 ./install.sh --help              # all options
 ./install.sh --with-httpx        # + httpx
+./install.sh --with-gau          # + gau
+./install.sh --with-dalfox       # + dalfox
 ./install.sh --no-nuclei         # build only
 ./install.sh --bin-dir ~/.local/bin
-./install.sh --update            # refresh nuclei/httpx to @latest
+./install.sh --update            # refresh nuclei/httpx/gau/dalfox to @latest
 ./install.sh --dry-run           # print actions, change nothing
 ```
 
 Without the script (or for plain builds):
 
 ```bash
-# install straight from GitHub (Go ≥ 1.21)
+# install straight from GitHub (Go matching go.mod, currently 1.26)
 go install github.com/nullchalant/arah@latest
 
 # or build the clone
@@ -89,7 +101,9 @@ go build -trimpath -ldflags "-s -w" -o arah .   # or: make build
 # or: make setup   (runs install.sh)
 ```
 
-Requirements: Go 1.21+. Optional: `nuclei` on `PATH` for the hybrid template layer.
+Requirements: Go matching `go.mod` (currently 1.26). Optional on `PATH`: `nuclei`
+(hybrid templates), `gau` (`-gau`), `dalfox` (DOM verification suggestion),
+`httpx` (fleet-recon companion).
 
 ---
 
@@ -99,8 +113,25 @@ Requirements: Go 1.21+. Optional: `nuclei` on `PATH` for the hybrid template lay
 # passive: recon + tech-detect only (safe, a few GETs)
 ./arah -u https://target.example
 
-# active: add your own detection checks (GET-only, rate-limited)
+# active: own detection checks + reflection pass (GET-only, rate-limited)
 ./arah -u https://target.example --authorized
+
+# XSS-focused: discover params on every found path (finds unlinked /blog?q=)
+./arah -u https://target.example --authorized -xss -max-params 80
+
+# feed historical URLs (gau / waybackurls / katana) or let ARAH run gau itself
+gau target.example | ./arah -u https://target.example --authorized -xss -urls -
+./arah -u https://target.example --authorized -xss -gau -nuclei=false
+
+# seed a single endpoint directly (path + query are preserved)
+./arah -u 'https://target.example/blog?q=' --authorized -xss
+
+# opt-in control testing: context payload ladder on confirmed reflections only
+./arah -u 'https://target.example/blog?q=' --authorized -xss -payloads basic
+./arah -u https://target.example --authorized -payloads advanced -payload-file my-payloads.txt
+
+# DOM-XSS static pass runs by default with -authorized; disable with -domxss=false
+./arah -u 'https://target.example/blog?q=' --authorized -xss
 
 # tweak
 ./arah -u https://target.example --authorized -rate 2 -severity medium,high,critical -o out/
@@ -108,7 +139,7 @@ Requirements: Go 1.21+. Optional: `nuclei` on `PATH` for the hybrid template lay
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `-u` | — | Target URL / single host (required) |
+| `-u` | — | Target URL or host (required); a path/query becomes a seed endpoint |
 | `-authorized` | `false` | Confirm authorization; enables active GET checks |
 | `-rate` | `3` | Max requests/sec |
 | `-severity` | `medium,high,critical` | nuclei severities to run |
@@ -119,10 +150,21 @@ Requirements: Go 1.21+. Optional: `nuclei` on `PATH` for the hybrid template lay
 | `-ua-random` | `false` | Random browser UA from the built-in pool |
 | `-wordlist` | — | Extra probe-path file (repeatable; one path per line or bare name, `#` comments) |
 | `-max-probes` | `120` | Hard cap on probe paths per run (10–1000) |
+| `-surface` | `true` | Run the reflection pass (open redirect + reflected XSS) with `-authorized` |
+| `-xss` | `false` | XSS-focused pass: parameter discovery on every path + XSS proofs only |
+| `-urls` | — | GAU/waybackurls/katana URL list (`-` = stdin, must be piped; repeatable) |
+| `-param-words` | — | Extra parameter names for discovery (repeatable; one per line) |
+| `-gau` | `false` | Run the local `gau` binary to collect historical URLs (opt-in) |
+| `-crawl-pages` | `5` | Pages crawled for links/forms in the reflection pass (1–50) |
+| `-max-params` | `40` | Max parameterized endpoints probed by the reflection pass (5–200) |
+| `-domxss` | `true` | Static DOM‑XSS source→sink check in inline/external JS (needs `-authorized`) |
+| `-payloads` | `off` | Opt‑in context payload ladder: `off`, `basic`, `advanced` (needs `-authorized`) |
+| `-payload-file` | — | Custom XSS payloads, one per line (`{{TOKEN}}` substituted; repeatable) |
+| `-max-payloads` | `6` | Max payloads per confirmed reflection context (1–50) |
 | `-proxy` | — | `http://host:port` or `socks5://user:pass@host:port` |
 | `-timeout` | `25` | Per-request timeout (seconds) |
 | `-retries` | `1` | Retry count on network errors |
-| `-header` | — | Extra header `Key: Value` (repeatable) |
+| `-header` | — | Extra header `Key: Value` (repeatable; sent to checks **and** nuclei) |
 | `-cookie` | — | Cookie header (e.g. for authenticated checks) |
 | `-insecure` | `true` | Skip TLS certificate verification |
 | `-threads` | `0` | nuclei concurrency (`-c`) |
@@ -156,6 +198,87 @@ Built-ins stay the default; custom files are optional and additive.
 - Built-ins cover 28 generic paths + per-framework lists (WordPress, Joomla, Drupal, Laravel,
   Spring, Django, Rails, Next.js, Nuxt, Gatsby, PHP, Express, Magento, Symfony, Flask, FastAPI,
   CodeIgniter, Tomcat, Jenkins, Vue/React/Angular).
+
+### Surface reflection pass (open redirect + reflected XSS)
+
+With `-authorized`, ARAH runs a reflection‑first pass after the path checks:
+
+1. **Harvest** — imported `-urls`/`-gau` history, same‑host links with query strings,
+   `GET` form fields, robots/sitemap URLs, plus a bounded crawl (`-crawl-pages`) → up to
+   `-max-params` `(URL, parameter)` pairs.
+1b. **Discover** — append common reflection names (`q`, `s`, `search`, …) to every
+   discovered path, so `/blog?q=` is tested even when nothing links to it. Use `-xss`
+   for XSS‑only probes plus discovery, or `-param-words` to extend the name list.
+2. **Canary** — one inert token per parameter. Redirect‑shaped parameters get
+   `https://arah.invalid/<token>` (RFC 2606 reserved; never resolves).
+3. **Classify** — `Location` header, meta‑refresh, or JS location sink; otherwise HTML
+   text / attribute / unquoted / script / rcdata / comment.
+4. **Prove** — an inert proof string (`"'><b id=…>`) confirms raw HTML injection. ARAH
+   never sends an executing payload; the manual PoC lives in the description.
+5. **Report** — evidence + `curl` repro for every hit.
+6. **Map** — every tested parameter is written to `surface.json`
+   (`url`, `param`, `source`, `context`, `encoding`, status, CSP, proof, finding ID).
+   It is the hand‑off artifact for a separate control‑testing stage.
+
+Gates: no finding without the run's canary; WAF challenge/block pages are discarded;
+state‑changing parameters are skipped; same‑host redirects are not findings; encoded
+reflections are not findings; CSP downgrades severity but does not suppress it.
+
+#### Opt‑in payload ladder (phase 2)
+
+`-payloads basic|advanced` or `-payload-file` adds context‑specific payloads, but
+**only** to reflections already confirmed by the inert proof:
+
+| Context | Basic examples |
+|---|---|
+| `text` | `<svg onload=…>`, `<img src=x onerror=…>`, `<details open ontoggle=…>` |
+| `attribute` | `" autofocus onfocus=… x="`, `' autofocus onfocus=… x='` |
+| `unquoted` | `onmouseover=… autofocus` |
+
+`advanced` adds more variants; `-max-payloads` caps attempts per endpoint; the first
+payload that survives verbatim is reported. Confirmation is **server‑side reflection**
+— browser execution is not verified by ARAH (use a headless browser / DOM tool for that).
+Default `-payloads off` keeps the pass detection‑only.
+
+#### DOM‑based XSS (static, v0.8)
+
+Server‑side reflection can never see client‑side sinks (`el.innerHTML = urlParam`).
+The `DOM SURFACE` phase fetches up to `-crawl-pages` pages plus same‑host scripts and
+flags URL sources (`location.search`, `location.hash`, `URLSearchParams`,
+`document.referrer`, …) that plausibly flow into HTML/JS sinks (`innerHTML`,
+`document.write`, `eval`, `srcdoc`, …).
+
+- Findings are **Medium “potential”** and include a manual repro URL (and a
+  `dalfox --deep-domxss` suggestion). No payload is sent in this phase.
+- To cut noise: vendor/minified bundles are skipped, `location.href = …` navigation is
+  not treated as a source, and a proximity/variable‑flow check replaces plain
+  co‑occurrence. It is still static analysis — confirm execution in a browser.
+- Disable with `-domxss=false`.
+
+Full method: [`docs/METHODOLOGY-SURFACE-REFLECTION.md`](docs/METHODOLOGY-SURFACE-REFLECTION.md).
+Capability inventory and phase-alignment audit:
+[`docs/CAPABILITIES-AND-PHASES.md`](docs/CAPABILITIES-AND-PHASES.md).
+
+### Bug-bounty identification headers
+
+Most programs require a researcher/automation header on **every** request. Use
+`-header` (repeatable); ARAH applies it to its own checks and forwards it to nuclei:
+
+```bash
+./arah -u https://target.example --authorized \
+  -header 'X-Bug-Bounty: your-handle' \
+  -header 'User-Agent: Intigriti-yourhandle- Mozilla/5.0 (Windows NT 10.0; Win64; x64) ...' \
+  -rate 2
+```
+
+- Header names vary by program — `X-Bug-Bounty`, `X-HackerOne-Research`,
+  `X-Bugcrowd`, or a program-specific name. Check the brief; don't guess.
+- `-header 'User-Agent: …'` becomes the effective UA (banner, tests, nuclei).
+- Newlines are rejected (`-header` validation and the nuclei forwarder), so a header
+  cannot inject extra lines.
+
+Full guide (platform headers, propagation matrix, UA precedence, secrets, program
+checklist): [`docs/HEADERS-AND-IDENTIFICATION.md`](docs/HEADERS-AND-IDENTIFICATION.md).
 
 ### Live progress UI
 
@@ -205,7 +328,7 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
 
 ---
 
-## What it does today (v0.4)
+## What it does today (v0.5)
 
 - **Recon**: status, title, server, redirects (in-scope only), `robots.txt`, `sitemap.xml`,
   same-host route extraction, TLS certificate summary (subject/issuer/expiry/SANs).
@@ -224,6 +347,12 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
     uncommon/leaky headers (`logged-in-user`, `x-debug-*`, `server-timing`…)
   - VCS/IDE/credential leftovers (`.svn/entries`, `.hg/requires`, `.idea/workspace.xml`,
     `.htpasswd`, `.npmrc`) + framework-specific path sets
+  - **surface reflection** (v0.5+): open redirect (CWE-601) and reflected XSS (CWE-79) via
+    URL import (gau), parameter discovery, inert canary, context classification and proof string
+  - **surface map + payload ladder** (v0.7): `surface.json` hand-off + opt-in
+    `-payloads basic|advanced` control testing on confirmed contexts
+  - **DOM-XSS static pass** (v0.8): URL source → HTML sink analysis in inline and
+    same-host scripts, for XSS that never appears in the server response
 - **Hybrid nuclei**: tech → nuclei `-tags`, non-intrusive excluding `dos,fuzz,intrusive,brute-force,default-login`, JSONL normalised into findings.
 - **Guardrails**: single-host scope lock (redirects off-host are not followed), global rate limiter,
   GET-only, every result reproducible.
@@ -232,6 +361,68 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
   as findings — ARAH backs off, honours `Retry-After`, and flags results as possibly masked.
 
 ---
+
+### v0.8.2 (installer)
+
+- **Go minimum derived from `go.mod`** (currently 1.26) — the installer can no longer
+  pass its check and then fail the build on an older toolchain.
+- **New optional installs**: `--with-gau` (historical URLs for `-gau`) and
+  `--with-dalfox` (headless DOM‑XSS verification suggestion); both respect `--update`.
+- Installer summary and “next” hints include the reflection/DOM and `-xss` modes.
+- README requirements now match `go.mod`.
+
+### v0.8.1 (header forwarding)
+
+- **`-header` now reaches nuclei**: custom headers (e.g.
+  `X-Bug-Bounty: handle`, `X-HackerOne-Research: handle`) are forwarded as nuclei
+  `-H` arguments, not just applied to ARAH's own requests.
+- `-header 'User-Agent: …'` becomes the effective UA for the banner, checks and nuclei.
+- Newlines rejected in `-header` values; duplicates (UA/Cookie) are not forwarded twice.
+- Tests for header propagation (`httpx`) and nuclei argument building.
+
+### v0.8.0 (static DOM-XSS)
+
+- **New `internal/domxss` pass** (`DOM SURFACE`, on with `-authorized`): analyses
+  inline scripts and same-host JS for URL sources flowing into HTML/JS sinks — the class
+  of XSS that never appears in the server response.
+- **Noise controls**: vendor/minified bundles skipped, `location.href = …` not a source,
+  proximity/variable-flow check instead of raw co-occurrence, stable per-script findings.
+- Findings are Medium “potential” with a browser repro URL; no payload is sent.
+- `-domxss=false` disables the phase.
+
+### v0.7.0 (seed + surface map + payload ladder)
+
+- **Full‑URL seeds**: `-u https://host/blog?q=` preserves the path/query as a seed
+  endpoint (scope still pinned to the host).
+- **`surface.json`**: machine‑readable map of every tested parameter (`context`,
+  `encoding`, status, CSP, proof, finding ID) for a separate control‑testing stage;
+  also summarised in `report.md`.
+- **Opt‑in payload ladder**: `-payloads off|basic|advanced`, `-payload-file`,
+  `-max-payloads`. Runs only on inert‑proof‑confirmed contexts; server‑side reflection
+  is confirmed, browser execution is not. Default stays `off`.
+
+### v0.6.0 (surface discovery)
+
+- **GAU-style URL sources**: `-urls` imports history from gau/waybackurls/katana
+  (`-` reads stdin, repeatable); `-gau` runs the local binary if installed.
+- **Parameter discovery**: common reflection names are appended to every discovered
+  path (word-outer/path-inner, budget-aware) — unlinked endpoints like `/blog?q=`
+  are now covered.
+- **`-xss` mode**: discovery on + XSS-only probes; `-param-words` extends the name list,
+  `-crawl-pages` tunes the crawl depth.
+- Root page is included as a discovery target (`/?s=…`-style search).
+
+### v0.5.0 (surface reflection)
+
+- **New `internal/reflect` pass** (with `-authorized`): harvests parameterized endpoints from
+  links, GET forms, robots/sitemap and a bounded crawl, then runs the reflection pipeline.
+- **Open redirect (CWE-601)**: canary URL on redirect‑shaped parameters, absolute and
+  protocol‑relative variants; confirms `Location` or client‑side redirect sinks.
+- **Reflected XSS (CWE-79)**: context classification + an inert `<b>` proof string; no
+  executing payload is sent. CSP downgrades severity, encoded reflections are dropped.
+- **Safety**: state‑changing parameters skipped; per‑run canary; WAF‑aware.
+- New flags `-surface` (default `true`) and `-max-params` (default `40`).
+- Methodology: [`docs/METHODOLOGY-SURFACE-REFLECTION.md`](docs/METHODOLOGY-SURFACE-REFLECTION.md).
 
 ### v0.4.2 (identity / maintenance)
 
