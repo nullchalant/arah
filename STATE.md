@@ -1,7 +1,7 @@
 # ARAH — Developer STATE & Function Map
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
-Version: **v0.8.2** · Last updated: **2026-12-01**
+Version: **v0.8.3** · Last updated: **2026-12-01**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know
 > exactly *where* to add a function. **Update this file whenever you add/move a function.**
@@ -389,7 +389,7 @@ grep -rn 'type .*struct' internal
 `-u` `-authorized` `-rate` `-severity` `-nuclei` `-o` `-ua` `-ua-file` `-ua-random` `-wordlist`
 `-max-probes` `-surface` `-xss` `-domxss` `-urls` `-param-words` `-gau` `-crawl-pages`
 `-max-params` `-payloads` `-payload-file` `-max-payloads` `-proxy` `-timeout` `-retries`
-`-header` `-cookie` `-insecure` `-threads` `-silent` `-json` `-no-color`
+`-header` `-cookie` `-insecure` `-threads` `-silent` `-json` `-no-color` `-version`
 
 ---
 
@@ -413,6 +413,7 @@ grep -rn 'type .*struct' internal
 
 | Date | Ver | Change |
 |------|-----|--------|
+| 2026-12-01 | 0.8.3 | `-version` flag; README "Updating ARAH" section (clone+install.sh, make update, go install); `make update [BIN_DIR=…]` target. |
 | 2026-12-01 | 0.8.2 | Installer: Go minimum parsed from `go.mod`; `--with-gau`/`--with-dalfox` optional installs; summary/next hints updated; README requirements aligned. |
 | 2026-12-01 | 0.8.1 | Header forwarding: `-header` values now reach nuclei via `-H` (`nuclei.Options.Headers`, `buildArgs`); `-header User-Agent` becomes the effective UA; newlines rejected; tests. |
 | 2026-12-01 | 0.8.0 | Static DOM-XSS pass (`internal/domxss`): URL sources → HTML/JS sinks in inline + same-host scripts; flow gate, vendor/minified filtering, browser repro; `-domxss` flag; tests. Detects VulnBank `/blog?q=` + `/careers?q=` DOM XSS. |

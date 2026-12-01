@@ -12,9 +12,9 @@ emits a Markdown + JSON report where **every finding carries a copy‑paste repr
 > ⚠️ Use only against systems you are **authorized** to test. ARAH is scope‑locked, rate‑limited
 > and **GET‑only** by default — but authorization is still your responsibility.
 
-> **Status:** **v0.8.2** (2026‑12‑01) — installer updated: Go minimum comes from
-> `go.mod`, and `--with-gau` / `--with-dalfox` cover the new optional stages.
-> Header forwarding, DOM‑XSS pass, `surface.json`, and the payload ladder remain.
+> **Status:** **v0.8.3** (2026‑12‑01) — adds `arah -version` and documented update
+> paths (`git pull` + `install.sh`, `make update`, `go install …@latest`).
+> Includes header forwarding, the DOM‑XSS pass, `surface.json`, and the payload ladder.
 
 ## Author & canonical repository
 
@@ -105,6 +105,30 @@ Requirements: Go matching `go.mod` (currently 1.26). Optional on `PATH`: `nuclei
 (hybrid templates), `gau` (`-gau`), `dalfox` (DOM verification suggestion),
 `httpx` (fleet-recon companion).
 
+### Updating ARAH
+
+There is no in-binary self-updater; update using the same method you installed with.
+Check the current version first:
+
+```bash
+arah -version
+```
+
+| Installed via | Update command |
+|---|---|
+| `./install.sh --bin-dir ~/.local/bin` | `cd <repo> && git pull --ff-only && ./install.sh --bin-dir ~/.local/bin` |
+| `make setup` | `cd <repo> && make update` (or `make update BIN_DIR=~/.local/bin`) |
+| plain clone + `go build` | `cd <repo> && git pull --ff-only && go build -o arah .` |
+| `go install github.com/nullchalant/arah@latest` | `go install github.com/nullchalant/arah@latest` |
+| copied binary only | reinstall via `go install …@latest`, or clone + `./install.sh --bin-dir <dir>` |
+
+Notes:
+
+- `install.sh --update` refreshes **companion tools** (nuclei/httpx/gau/dalfox) to
+  `@latest`; it does not pull ARAH itself. Use `git pull` (or `make update`) for ARAH.
+- If `arah` still runs an old binary after updating, check resolution and clear the
+  shell cache: `which -a arah && hash -r` (bash) or `rehash` (zsh).
+
 ---
 
 ## Usage
@@ -171,6 +195,7 @@ gau target.example | ./arah -u https://target.example --authorized -xss -urls -
 | `-silent` | `false` | Suppress banner + summary (still writes report) |
 | `-json` | `false` | Print the report JSON to stdout (progress moves to stderr) |
 | `-no-color` | `false` | Disable ANSI colours in the live UI (also honours `NO_COLOR`) |
+| `-version` | `false` | Print the version and exit |
 
 Output: `report.md`, `report.json`, and `evidence/<finding>.txt`.
 
@@ -361,6 +386,13 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
   as findings — ARAH backs off, honours `Retry-After`, and flags results as possibly masked.
 
 ---
+
+### v0.8.3 (update path)
+
+- **`arah -version`** prints the version, expansion and canonical repo.
+- **Documented update commands** per install method (clone + `install.sh`,
+  `make update`, `go install …@latest`), plus the PATH/`hash -r` caveat.
+- **`make update [BIN_DIR=…]`** pulls the clone and reruns the installer.
 
 ### v0.8.2 (installer)
 

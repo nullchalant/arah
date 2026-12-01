@@ -1,9 +1,15 @@
 BINARY := arah
 
-.PHONY: setup build run clean vet fmt
+.PHONY: setup update build run clean vet fmt
 
 setup:
 	./install.sh
+
+# update an existing clone (and optionally the installed copy)
+# usage: make update BIN_DIR=~/.local/bin
+update:
+	git pull --ff-only
+	./install.sh $(if $(BIN_DIR),--bin-dir $(BIN_DIR),)
 
 build:
 	go build -trimpath -ldflags "-s -w" -o $(BINARY) .

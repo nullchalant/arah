@@ -38,7 +38,7 @@ import (
 )
 
 const (
-	version   = "0.8.2"
+	version   = "0.8.3"
 	name      = "ARAH"
 	expanded  = "Adaptive Recon & Assessment Harness"
 	author    = "nullchalant"
@@ -75,6 +75,7 @@ func main() {
 		payloads   = flag.String("payloads", "off", "opt-in XSS payload ladder: off|basic|advanced (needs -authorized)")
 		maxPayload = flag.Int("max-payloads", 6, "max payloads per confirmed reflection context (1-50)")
 		domxssFlag = flag.Bool("domxss", true, "static DOM-XSS check: URL sources → HTML sinks in JS (needs -authorized)")
+		showVer    = flag.Bool("version", false, "print version and exit")
 	)
 	var urlFiles, paramFiles, payloadFiles []string
 	flag.Func("urls", "GAU/waybackurls/katana URL list file, one URL per line ('-' = stdin, repeatable)", func(v string) error {
@@ -107,6 +108,11 @@ func main() {
 		return nil
 	})
 	flag.Parse()
+
+	if *showVer {
+		fmt.Printf("%s v%s — %s (%s)\n", name, version, expanded, repo)
+		return
+	}
 
 	if *target == "" {
 		flag.Usage()
