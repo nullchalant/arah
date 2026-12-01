@@ -109,6 +109,20 @@ func TestCompareSemver(t *testing.T) {
 	}
 }
 
+func TestUpdateAction(t *testing.T) {
+	cases := []struct{ latest, current, want string }{
+		{"0.8.6", "0.8.5", "replace"},
+		{"0.8.5", "0.8.5", "current"},
+		{"0.8.4", "0.8.5", "older"},
+		{"", "0.8.5", "replace"},
+	}
+	for _, tc := range cases {
+		if got := updateAction(tc.latest, tc.current); got != tc.want {
+			t.Errorf("updateAction(%q,%q) = %q, want %q", tc.latest, tc.current, got, tc.want)
+		}
+	}
+}
+
 func TestTailText(t *testing.T) {
 	if got := tailText("abcdef", 3); got != "def" {
 		t.Errorf("tailText short = %q", got)

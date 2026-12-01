@@ -12,8 +12,8 @@ emits a Markdown + JSON report where **every finding carries a copy‑paste repr
 > ⚠️ Use only against systems you are **authorized** to test. ARAH is scope‑locked, rate‑limited
 > and **GET‑only** by default — but authorization is still your responsibility.
 
-> **Status:** **v0.8.5** (2026‑12‑01) — `arah -update` self-update (backup + atomic
-> replace) with a clean version line and bootstrap note for pre‑v0.8.4 builds;
+> **Status:** **v0.8.6** (2026‑12‑01) — `arah -update` self-update with backup +
+> atomic replace, clean version line, and no-downgrade/“already up to date” handling;
 > `arah -version`. Includes header forwarding, DOM‑XSS, `surface.json`, payload ladder.
 
 ## Author & canonical repository
@@ -123,6 +123,10 @@ flag is explicit.
 > have the flag — do a **one-time** update with `go install
 > github.com/nullchalant/arah@latest` (or `git pull && ./install.sh --bin-dir …`).
 > After that, `arah -update` works for all future releases.
+>
+> **Proxy lag:** the Go module proxy can take a few minutes to index a new commit.
+> If `-update` reports “already up to date” (or “registry reports … older”), retry
+> later; nothing is downgraded.
 
 If Go is unavailable (or you prefer a clone-based update), use the method you
 installed with. Check the current version first:
@@ -404,6 +408,14 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
   as findings — ARAH backs off, honours `Retry-After`, and flags results as possibly masked.
 
 ---
+
+### v0.8.6 (update decision)
+
+- `-update` now distinguishes newer/same/older registry versions: it replaces only
+  when newer (or unparsable), says “already up to date” on equal, and never
+  downgrades.
+- README notes Go module proxy lag; retry later instead of forcing.
+- Tests for the update decision.
 
 ### v0.8.5 (self-update polish)
 

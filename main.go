@@ -41,7 +41,7 @@ import (
 )
 
 const (
-	version   = "0.8.5"
+	version   = "0.8.6"
 	name      = "ARAH"
 	expanded  = "Adaptive Recon & Assessment Harness"
 	author    = "nullchalant"
@@ -700,8 +700,13 @@ func selfUpdate() error {
 		return fmt.Errorf("new binary did not identify itself as %s: %q", name, newVer)
 	}
 	latest := versionFromLine(newVer)
-	if latest != "" && compareSemver(latest, version) < 0 {
-		return fmt.Errorf("latest reported v%s is older than current v%s — refusing to downgrade", latest, version)
+	switch updateAction(latest, version) {
+	case "older":
+		fmt.Printf("update: registry reports v%s, older than current v%s — nothing to do\n", latest, version)
+		return nil
+	case "current":
+		fmt.Printf("update: already up to date (v%s)\n", version)
+		return nil
 	}
 	newLabel := newVer
 	if latest != "" {
@@ -788,6 +793,21 @@ func versionFromLine(s string) string {
 		rest = rest[:j]
 	}
 	return strings.TrimPrefix(strings.TrimSpace(rest), "v")
+}
+
+// updateAction decides what to do with the version reported by the registry:
+// "replace" (newer/unknown), "current" (same), or "older" (no downgrade).
+func updateAction(latest, current string) string {
+	if latest == "" {
+		return "replace"
+	}
+	switch compareSemver(latest, current) {
+	case -1:
+		return "older"
+	case 0:
+		return "current"
+	}
+	return "replace"
 }
 
 // compareSemver compares dotted numeric versions (-1, 0, +1). Non-parsable
