@@ -37,7 +37,8 @@ var defs = []Rule{
 		Name: "xss",
 		Desc: "reflection-prone parameter names and XSS-shaped values",
 		Patterns: []string{
-			`(?i)[?&](q|s|search|query|keyword|keywords|term|text|name|username|email|comment|message|msg|content|body|title|subject|page|view|cat|category|tag|lang|locale|callback|redirect|next|return|url)=`,
+			// Prefixed/suffixed names count too: fname, username, search_term, …
+			`(?i)[?&](?:q|s|[a-z0-9_]*(?:name|email|comment|message|msg|content|body|title|subject|search|query|keyword|keywords|term|text|page|view|cat|category|tag|lang|locale|callback|redirect|next|return|url))=`,
 			`(?i)=[^&\s]*(?:%3c|<)[^&\s]*(?:%3e|>)`,
 			`(?i)=[^&\s]*(?:%22|%27|"|')[^&\s]*(?:on[a-z]{3,}|javascript:)`,
 			`(?i)(?:onerror|onload|ontoggle|onfocus|onmouseover|onanimationstart)\s*=`,

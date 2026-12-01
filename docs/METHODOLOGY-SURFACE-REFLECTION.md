@@ -99,6 +99,10 @@ Redirect classification is separate and binary:
   `location.href / location.replace / location.assign / window.location` sink →
   client-side redirect, manual verification required.
 - `Location` stays on the target host → normal behavior, not a finding.
+- `Location` leaves the target host (e.g. an SSO/Keycloak IdP) → the parameter is
+  behind an auth wall. ARAH will not follow it (scope) and records context
+  `auth-required` with the IdP host in `surface.json`; re-run with an authenticated
+  session via `-cookie 'name=value; …'` (or `-header 'Cookie: …'`).
 
 ---
 

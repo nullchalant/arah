@@ -73,7 +73,7 @@ type SurfaceEntry struct {
 	Param       string   `json:"param"`
 	Source      string   `json:"source"`             // seed | harvested | guessed | imported
 	GF          []string `json:"gf,omitempty"`       // GF-style pattern tags (xss, redirect, ssrf, …)
-	Context     string   `json:"context,omitempty"`  // redirect | client-redirect | text | attribute | unquoted | script | style | rcdata | comment | non-html | none
+	Context     string   `json:"context,omitempty"`  // redirect | client-redirect | auth-required | text | attribute | unquoted | script | style | rcdata | comment | non-html | none
 	Encoding    string   `json:"encoding,omitempty"` // raw | encoded | none
 	Status      int      `json:"status,omitempty"`
 	ContentType string   `json:"content_type,omitempty"`

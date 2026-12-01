@@ -436,6 +436,13 @@ func probe(c *httpx.Client, in Input, token string, ep endpoint, u *ui.UI) ([]mo
 	entry.Status = resp.Status
 	entry.ContentType = resp.Header.Get("Content-Type")
 	entry.CSP = resp.Header.Get("Content-Security-Policy")
+	// A cross-host redirect is usually SSO/login. ARAH refuses to follow it
+	// (scope), so the reflection lives behind the auth wall — tell the operator.
+	if host, ok := crossHostRedirect(base, resp); ok {
+		entry.Context, entry.Encoding = "auth-required", "none"
+		entry.Proof = "cross-host redirect to " + host + " — likely SSO/login; supply -cookie"
+		return nil, []model.SurfaceEntry{entry}, probes
+	}
 	if indexFold(string(resp.Body), token) < 0 {
 		entry.Context, entry.Encoding = "none", "none"
 		entry.Proof = "canary not reflected"
@@ -597,6 +604,32 @@ func classify(body []byte, idx int) string {
 		return "unquoted"
 	}
 	return "text"
+}
+
+// crossHostRedirect reports the host of a redirect that leaves scope — almost
+// always an SSO/login wall that the caller must satisfy with -cookie.
+func crossHostRedirect(base string, resp *httpx.Response) (string, bool) {
+	switch resp.Status {
+	case 301, 302, 303, 307, 308:
+	default:
+		return "", false
+	}
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	if loc == "" {
+		return "", false
+	}
+	lu, err := url.Parse(loc)
+	if err != nil || lu.Hostname() == "" {
+		return "", false
+	}
+	bu, err := url.Parse(base)
+	if err != nil {
+		return "", false
+	}
+	if strings.EqualFold(lu.Hostname(), bu.Hostname()) {
+		return "", false
+	}
+	return lu.Hostname(), true
 }
 
 // confirmedRedirect is true only when Location points at the canary host.

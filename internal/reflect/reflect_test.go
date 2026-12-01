@@ -642,3 +642,32 @@ func TestUppercaseTransformBypass(t *testing.T) {
 		t.Errorf("surface map should fingerprint the uppercase transform: %+v", st.Map)
 	}
 }
+
+func TestCrossHostRedirectIsAuthRequired(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/lab", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://idp.example/auth?next=/lab")
+		w.WriteHeader(http.StatusFound)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	in := Input{
+		Base:      srv.URL,
+		UA:        "arah-test",
+		Routes:    []string{"/lab?q=hello"},
+		MaxParams: 5,
+		MaxPages:  1,
+		UI:        ui.New(ui.Config{}),
+	}
+	findings, st := Run(testClient(t, srv.URL), in)
+	if len(findings) != 0 {
+		t.Errorf("auth redirect must not produce a finding: %+v", findings)
+	}
+	if len(st.Map) != 1 {
+		t.Fatalf("map = %+v, want one entry", st.Map)
+	}
+	if st.Map[0].Context != "auth-required" || !strings.Contains(st.Map[0].Proof, "idp.example") {
+		t.Errorf("map entry should flag the auth wall: %+v", st.Map[0])
+	}
+}

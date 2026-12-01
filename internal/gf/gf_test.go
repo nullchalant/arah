@@ -14,6 +14,8 @@ func TestMatchClassifiesShapes(t *testing.T) {
 		want string
 	}{
 		{"https://target.example/search?q=hello", "xss"},
+		{"https://target.example/RXSS/GET/15.php?fname=hello", "xss"},
+		{"https://target.example/profile?username=bob", "xss"},
 		{"https://target.example/login?next=/dashboard", "redirect"},
 		{"https://target.example/fetch?url=http://127.0.0.1:22/", "ssrf"},
 		{"https://target.example/blog?q=%7B%7B7*7%7D%7D", "ssti"},
