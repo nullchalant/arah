@@ -18,9 +18,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -38,7 +41,7 @@ import (
 )
 
 const (
-	version   = "0.8.3"
+	version   = "0.8.4"
 	name      = "ARAH"
 	expanded  = "Adaptive Recon & Assessment Harness"
 	author    = "nullchalant"
@@ -76,6 +79,7 @@ func main() {
 		maxPayload = flag.Int("max-payloads", 6, "max payloads per confirmed reflection context (1-50)")
 		domxssFlag = flag.Bool("domxss", true, "static DOM-XSS check: URL sources → HTML sinks in JS (needs -authorized)")
 		showVer    = flag.Bool("version", false, "print version and exit")
+		doUpdate   = flag.Bool("update", false, "self-update via go install github.com/nullchalant/arah@latest")
 	)
 	var urlFiles, paramFiles, payloadFiles []string
 	flag.Func("urls", "GAU/waybackurls/katana URL list file, one URL per line ('-' = stdin, repeatable)", func(v string) error {
@@ -111,6 +115,14 @@ func main() {
 
 	if *showVer {
 		fmt.Printf("%s v%s — %s (%s)\n", name, version, expanded, repo)
+		return
+	}
+
+	if *doUpdate {
+		if err := selfUpdate(); err != nil {
+			fmt.Fprintln(os.Stderr, "update failed:", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -633,6 +645,177 @@ func dedupeFindings(fs []model.Finding) ([]model.Finding, int) {
 		out = append(out, f)
 	}
 	return out, removed
+}
+
+const updateModule = "github.com/nullchalant/arah@latest"
+
+// selfUpdate builds the latest module into a temp dir and atomically replaces
+// the running binary, keeping a timestamped backup. Explicit opt-in only.
+func selfUpdate() error {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		return fmt.Errorf("Go toolchain not found in PATH — update manually: go install %s", updateModule)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("cannot locate current binary: %w", err)
+	}
+	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+		exe = resolved
+	}
+
+	tmp, err := os.MkdirTemp("", "arah-update-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+
+	fmt.Printf("update: building latest from %s …\n", updateModule)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, goBin, "install", updateModule)
+	cmd.Env = withEnv(os.Environ(), "GOBIN="+tmp)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("go install timed out after 10m")
+		}
+		return fmt.Errorf("go install failed: %v\n%s", err, tailText(string(out), 800))
+	}
+
+	newBin := filepath.Join(tmp, "arah")
+	if runtime.GOOS == "windows" {
+		newBin += ".exe"
+	}
+	if _, err := os.Stat(newBin); err != nil {
+		return fmt.Errorf("go install produced no binary at %s", newBin)
+	}
+
+	verOut, err := exec.CommandContext(ctx, newBin, "-version").Output()
+	if err != nil {
+		return fmt.Errorf("new binary failed to run: %w", err)
+	}
+	newVer := strings.TrimSpace(string(verOut))
+	if !strings.HasPrefix(newVer, name+" v") {
+		return fmt.Errorf("new binary did not identify itself as %s: %q", name, newVer)
+	}
+	if latest := versionFromLine(newVer); latest != "" && compareSemver(latest, version) < 0 {
+		return fmt.Errorf("latest reported v%s is older than current v%s — refusing to downgrade", latest, version)
+	}
+
+	// Fail early on read-only/system-wide installs (e.g. /usr/local/bin).
+	dir := filepath.Dir(exe)
+	probe, perr := os.CreateTemp(dir, ".arah-write-*")
+	if perr != nil {
+		return fmt.Errorf("cannot write to %s (system-wide install? re-run with sudo or install to ~/.local/bin): %w", dir, perr)
+	}
+	probeName := probe.Name()
+	probe.Close()
+	os.Remove(probeName)
+
+	backup := exe + ".bak-" + time.Now().Format("20060102-150405")
+	if err := copyFile(exe, backup, 0o755); err != nil {
+		return fmt.Errorf("backup failed: %w", err)
+	}
+	staged := filepath.Join(dir, "."+filepath.Base(exe)+".new")
+	if err := copyFile(newBin, staged, 0o755); err != nil {
+		os.Remove(staged)
+		return fmt.Errorf("staging new binary failed: %w", err)
+	}
+	if err := os.Rename(staged, exe); err != nil {
+		os.Remove(staged)
+		return fmt.Errorf("replace failed (reinstall manually): %w", err)
+	}
+	fmt.Printf("update: replaced %s\n  old: v%s\n  new: %s\n  backup: %s\n", exe, version, newVer, backup)
+	return nil
+}
+
+func copyFile(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+// withEnv replaces key=... in env (case-sensitive key) or appends it.
+func withEnv(env []string, kv string) []string {
+	key := kv
+	if i := strings.IndexByte(kv, '='); i >= 0 {
+		key = kv[:i]
+	}
+	out := make([]string, 0, len(env)+1)
+	for _, e := range env {
+		if strings.HasPrefix(e, key+"=") {
+			continue
+		}
+		out = append(out, e)
+	}
+	return append(out, kv)
+}
+
+func tailText(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= n {
+		return s
+	}
+	return s[len(s)-n:]
+}
+
+// versionFromLine extracts "0.8.4" from "ARAH v0.8.4 — Adaptive …".
+func versionFromLine(s string) string {
+	s = strings.TrimSpace(s)
+	i := strings.Index(s, " v")
+	if i < 0 {
+		return ""
+	}
+	rest := s[i+2:]
+	if j := strings.IndexAny(rest, " \t("); j >= 0 {
+		rest = rest[:j]
+	}
+	return strings.TrimPrefix(strings.TrimSpace(rest), "v")
+}
+
+// compareSemver compares dotted numeric versions (-1, 0, +1). Non-parsable
+// strings compare equal so a sanity-checked binary is still installable.
+func compareSemver(a, b string) int {
+	am, ai, ap, aok := parseSemver(a)
+	bm, bi, bp, bok := parseSemver(b)
+	if !aok || !bok {
+		return 0
+	}
+	switch {
+	case am != bm:
+		if am < bm {
+			return -1
+		}
+		return 1
+	case ai != bi:
+		if ai < bi {
+			return -1
+		}
+		return 1
+	case ap != bp:
+		if ap < bp {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+func parseSemver(s string) (major, minor, patch int, ok bool) {
+	n, err := fmt.Sscanf(strings.TrimSpace(s), "%d.%d.%d", &major, &minor, &patch)
+	return major, minor, patch, err == nil && n == 3
 }
 
 // headerValue returns the value of key (case-insensitive) from -header flags.

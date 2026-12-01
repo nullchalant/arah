@@ -1,7 +1,7 @@
 # ARAH — Developer STATE & Function Map
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
-Version: **v0.8.3** · Last updated: **2026-12-01**
+Version: **v0.8.4** · Last updated: **2026-12-01**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know
 > exactly *where* to add a function. **Update this file whenever you add/move a function.**
@@ -33,6 +33,9 @@ Version: **v0.8.3** · Last updated: **2026-12-01**
   same-host JS for client-side XSS that never appears in the server response.
   Potential findings (Medium) with a browser repro; vendor/minified scripts skipped,
   proximity/variable-flow gate. `-domxss` (default true with `-authorized`).
+- Self-update (v0.8.4): `arah -update` builds `@latest` with the local Go toolchain,
+  sanity-checks the new binary, backs up the current one and atomically replaces it.
+  `-version` prints the build; no auto-update.
 - Verified: passive (example.com) + active vs local throwaway server (env HIGH / .git/config MED / composer LOW / headers INFO).
   Live UI verified under a PTY (spinner, gradient bar, ETA, streamed hits, marquee during nuclei);
   `-json` stdout verified valid; `go test ./...` green (nuclei parser, UI truncation, WAF detector,
@@ -81,6 +84,10 @@ Version: **v0.8.3** · Last updated: **2026-12-01**
 - `gauURLs(host)` — optional local gau run (90s timeout, ≤5000 URLs).
 - `validParamName(s)` — accepts `[A-Za-z0-9_.\-\[\]]`, 1–64 chars.
 - `headerValue(h, key)` — case-insensitive lookup for `-header` values (effective UA).
+- `-version` / `-update` handled before `-u`: `selfUpdate()` builds
+  `updateModule` with `GOBIN=<tmp>`, sanity-checks `-version`, write-probes the target
+  dir, backs up (`.bak-<timestamp>`), stages and renames atomically.
+- helpers: `copyFile(src,dst,mode)`, `withEnv(env,kv)` (replaces GOBIN), `tailText(s,n)`.
 - `-header` rejects newline-bearing values; values are passed to `httpx.Options.Headers`
   and `nuclei.Options.Headers` (forwarded as `-H`).
 - `normalize(t string) (base, host, seed string, err error)` — scheme default; `base` is
@@ -389,7 +396,7 @@ grep -rn 'type .*struct' internal
 `-u` `-authorized` `-rate` `-severity` `-nuclei` `-o` `-ua` `-ua-file` `-ua-random` `-wordlist`
 `-max-probes` `-surface` `-xss` `-domxss` `-urls` `-param-words` `-gau` `-crawl-pages`
 `-max-params` `-payloads` `-payload-file` `-max-payloads` `-proxy` `-timeout` `-retries`
-`-header` `-cookie` `-insecure` `-threads` `-silent` `-json` `-no-color` `-version`
+`-header` `-cookie` `-insecure` `-threads` `-silent` `-json` `-no-color` `-version` `-update`
 
 ---
 
@@ -413,6 +420,7 @@ grep -rn 'type .*struct' internal
 
 | Date | Ver | Change |
 |------|-----|--------|
+| 2026-12-01 | 0.8.4 | `-update` self-update (go install @latest, sanity check, backup, atomic replace); helpers `copyFile`/`withEnv`/`tailText`; tests; README/STATE docs. |
 | 2026-12-01 | 0.8.3 | `-version` flag; README "Updating ARAH" section (clone+install.sh, make update, go install); `make update [BIN_DIR=…]` target. |
 | 2026-12-01 | 0.8.2 | Installer: Go minimum parsed from `go.mod`; `--with-gau`/`--with-dalfox` optional installs; summary/next hints updated; README requirements aligned. |
 | 2026-12-01 | 0.8.1 | Header forwarding: `-header` values now reach nuclei via `-H` (`nuclei.Options.Headers`, `buildArgs`); `-header User-Agent` becomes the effective UA; newlines rejected; tests. |

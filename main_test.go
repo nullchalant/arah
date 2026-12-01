@@ -4,6 +4,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nullchalant/arah/internal/model"
@@ -43,6 +46,75 @@ func TestNormalizeSeed(t *testing.T) {
 			t.Errorf("normalize(%q) = (%q,%q,%q), want (%q,%q,%q)",
 				tc.in, base, host, seed, tc.base, tc.host, tc.seed)
 		}
+	}
+}
+
+func TestWithEnvReplacesKey(t *testing.T) {
+	env := withEnv([]string{"A=1", "GOBIN=/old", "B=2"}, "GOBIN=/new")
+	var got []string
+	for _, e := range env {
+		if strings.HasPrefix(e, "GOBIN=") {
+			got = append(got, e)
+		}
+	}
+	if len(got) != 1 || got[0] != "GOBIN=/new" {
+		t.Errorf("GOBIN entries = %v, want exactly GOBIN=/new", got)
+	}
+}
+
+func TestCopyFile(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	dst := filepath.Join(dir, "dst")
+	if err := os.WriteFile(src, []byte("hello"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFile(src, dst, 0o755); err != nil {
+		t.Fatalf("copyFile: %v", err)
+	}
+	b, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "hello" {
+		t.Errorf("copied content = %q, want hello", b)
+	}
+}
+
+func TestVersionFromLine(t *testing.T) {
+	got := versionFromLine("ARAH v0.8.4 — Adaptive Recon & Assessment Harness (repo)")
+	if got != "0.8.4" {
+		t.Errorf("versionFromLine = %q, want 0.8.4", got)
+	}
+	if got := versionFromLine("nonsense"); got != "" {
+		t.Errorf("versionFromLine(nonsense) = %q, want empty", got)
+	}
+}
+
+func TestCompareSemver(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"0.8.3", "0.8.4", -1},
+		{"0.8.4", "0.8.4", 0},
+		{"0.9.0", "0.8.9", 1},
+		{"1.0.0", "0.99.99", 1},
+		{"bad", "0.8.4", 0},
+	}
+	for _, tc := range cases {
+		if got := compareSemver(tc.a, tc.b); got != tc.want {
+			t.Errorf("compareSemver(%q,%q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestTailText(t *testing.T) {
+	if got := tailText("abcdef", 3); got != "def" {
+		t.Errorf("tailText short = %q", got)
+	}
+	if got := tailText("abc", 10); got != "abc" {
+		t.Errorf("tailText long = %q", got)
 	}
 }
 

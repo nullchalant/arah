@@ -12,9 +12,9 @@ emits a Markdown + JSON report where **every finding carries a copy‑paste repr
 > ⚠️ Use only against systems you are **authorized** to test. ARAH is scope‑locked, rate‑limited
 > and **GET‑only** by default — but authorization is still your responsibility.
 
-> **Status:** **v0.8.3** (2026‑12‑01) — adds `arah -version` and documented update
-> paths (`git pull` + `install.sh`, `make update`, `go install …@latest`).
-> Includes header forwarding, the DOM‑XSS pass, `surface.json`, and the payload ladder.
+> **Status:** **v0.8.4** (2026‑12‑01) — adds `arah -update` self-update (backup +
+> atomic replace) and `arah -version`. Clone/`install.sh`/`go install` paths remain
+> documented. Includes header forwarding, DOM‑XSS, `surface.json`, and the payload ladder.
 
 ## Author & canonical repository
 
@@ -107,8 +107,20 @@ Requirements: Go matching `go.mod` (currently 1.26). Optional on `PATH`: `nuclei
 
 ### Updating ARAH
 
-There is no in-binary self-updater; update using the same method you installed with.
-Check the current version first:
+Fastest path (requires the Go toolchain from `go.mod` and network access):
+
+```bash
+arah -update
+```
+
+It builds `github.com/nullchalant/arah@latest` into a temp dir, checks that the new
+binary reports itself as ARAH, writes a timestamped `.bak-…` beside the current
+binary, then atomically replaces it. Read-only/system-wide installs (e.g.
+`/usr/local/bin` without root) fail with a clear message. Nothing auto-updates: the
+flag is explicit.
+
+If Go is unavailable (or you prefer a clone-based update), use the method you
+installed with. Check the current version first:
 
 ```bash
 arah -version
@@ -196,6 +208,7 @@ gau target.example | ./arah -u https://target.example --authorized -xss -urls -
 | `-json` | `false` | Print the report JSON to stdout (progress moves to stderr) |
 | `-no-color` | `false` | Disable ANSI colours in the live UI (also honours `NO_COLOR`) |
 | `-version` | `false` | Print the version and exit |
+| `-update` | `false` | Self-update to the latest module (`go install` + atomic replace) |
 
 Output: `report.md`, `report.json`, and `evidence/<finding>.txt`.
 
@@ -386,6 +399,15 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
   as findings — ARAH backs off, honours `Retry-After`, and flags results as possibly masked.
 
 ---
+
+### v0.8.4 (self-update)
+
+- **`arah -update`**: builds `github.com/nullchalant/arah@latest` with the local Go
+  toolchain, sanity-checks the new binary (`-version`), backs up the current binary
+  (`.bak-<timestamp>`), and atomically replaces it.
+- Clear failure for read-only/system-wide installs; clone and `go install` workflows
+  remain documented as fallbacks.
+- Tests for the env override, file-copy, and output-tail helpers.
 
 ### v0.8.3 (update path)
 
