@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nullchalant/arah/internal/csp"
 	"github.com/nullchalant/arah/internal/gf"
 	"github.com/nullchalant/arah/internal/httpx"
 	"github.com/nullchalant/arah/internal/model"
@@ -1111,7 +1112,14 @@ func fingerprint(sent, body, token string) string {
 }
 
 func severityFor(resp *httpx.Response) model.Severity {
-	if strings.TrimSpace(resp.Header.Get("Content-Security-Policy")) != "" {
+	p := strings.TrimSpace(resp.Header.Get("Content-Security-Policy"))
+	if p == "" {
+		return model.SevHigh
+	}
+	// A host-allowlist policy ('self' / explicit hosts, no unsafe-inline or
+	// unsafe-eval) still blocks an injected inline payload → Medium.
+	// A weak policy (unsafe-inline/eval, wildcard, data:) does not mitigate.
+	if csp.Mitigates(p) {
 		return model.SevMedium
 	}
 	return model.SevHigh
@@ -1329,22 +1337,38 @@ func unsafeParam(name string) bool {
 }
 
 func cspOrNone(resp *httpx.Response) string {
-	csp := strings.TrimSpace(resp.Header.Get("Content-Security-Policy"))
-	if csp == "" {
+	policy := strings.TrimSpace(resp.Header.Get("Content-Security-Policy"))
+	if policy == "" {
 		return "(none observed)"
 	}
-	return csp
+	return policy
 }
 
 func cspNote(resp *httpx.Response) string {
-	csp := strings.TrimSpace(resp.Header.Get("Content-Security-Policy"))
-	if csp == "" {
+	policy := strings.TrimSpace(resp.Header.Get("Content-Security-Policy"))
+	if policy == "" {
 		return "No Content-Security-Policy was observed on the response."
 	}
-	if len(csp) > 160 {
-		csp = csp[:160] + "…"
+	short := policy
+	if len(short) > 160 {
+		short = short[:160] + "…"
 	}
-	return "CSP present (may mitigate execution; verify): " + csp
+	an := csp.Analyze(policy)
+	if an.ScriptWeak {
+		var problems []string
+		for _, i := range an.Issues {
+			problems = append(problems, i.Problem)
+			if len(problems) == 2 {
+				break
+			}
+		}
+		return "CSP present but weak (" + strings.Join(problems, "; ") +
+			"); executing an injected payload is likely still possible: " + short
+	}
+	if an.Strong {
+		return "CSP present and restricts inline/eval (execution may be mitigated; verify): " + short
+	}
+	return "CSP present (may mitigate execution; verify): " + short
 }
 
 func windowAround(body []byte, needle string, n int) string {

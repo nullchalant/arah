@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nullchalant/arah/internal/csp"
 	"github.com/nullchalant/arah/internal/httpx"
 	"github.com/nullchalant/arah/internal/model"
 	"github.com/nullchalant/arah/internal/ui"
@@ -76,6 +77,40 @@ func Run(c *httpx.Client, in Input) ([]model.Finding, []string, Stats) {
 	}
 	if sigs := headerSignals(in.Headers, base, ua); len(sigs) > 0 {
 		emit(sigs)
+	}
+	// CSP: present-but-bypassable is informational (relevant when an XSS exists).
+	if raw := strings.TrimSpace(in.Headers.Get("Content-Security-Policy")); raw != "" {
+		an := csp.Analyze(raw)
+		if an.ScriptWeak {
+			var ev strings.Builder
+			fmt.Fprintf(&ev, "Policy: %s\n\n", truncate(raw, 600))
+			for _, is := range an.Issues {
+				fmt.Fprintf(&ev, "- %s: %s", is.Directive, is.Problem)
+				if is.Bypass != "" {
+					ev.WriteString(" — " + is.Bypass)
+				}
+				ev.WriteString("\n")
+			}
+			emit([]model.Finding{{
+				ID:       "csp-weak",
+				Title:    "Weak Content-Security-Policy (script execution not mitigated)",
+				Severity: model.SevInfo,
+				Category: "misconfig",
+				Target:   base,
+				URL:      base,
+				Evidence: ev.String(),
+				Repro:    fmt.Sprintf("curl -sSI -A '%s' '%s' | grep -i '^content-security-policy'", ua, base),
+				Description: "Informational: the CSP is present but its script policy still permits a class of " +
+					"bypass (inline, eval, wildcard or data:). It is a finding only together with an injection/XSS.",
+				Source: "arah",
+			}})
+		} else if len(an.Issues) > 0 {
+			u.Info("CSP: script policy restricts inline/eval; hardening gaps: %s", issueNames(an.Issues))
+		} else {
+			u.OK("CSP: present and strong")
+		}
+	} else {
+		u.Info("CSP: not set")
 	}
 	if ck := cookieAudit(in.Headers, base, ua); len(ck) > 0 {
 		emit(ck)
@@ -868,11 +903,32 @@ func randomHex(n int) string {
 // ---- helpers ----
 
 func snippet(b []byte) string {
-	s := string(b)
-	if len(s) > 800 {
-		s = s[:800] + "…"
+	return truncate(string(b), 800)
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "…"
 	}
 	return s
+}
+
+// issueNames summarises CSP issues for one log line.
+func issueNames(issues []csp.Issue) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, i := range issues {
+		key := i.Directive + ": " + i.Problem
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, i.Directive+": "+i.Problem)
+		if len(out) == 3 {
+			break
+		}
+	}
+	return strings.Join(out, "; ")
 }
 
 func curlRepro(ua, url string) string {
