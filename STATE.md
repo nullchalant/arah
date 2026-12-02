@@ -2,7 +2,7 @@
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
 One host, full surface: fingerprint → JS/source-map mapping → detection checks → reflection/DOM → replayable findings.
-Version: **v0.11.0** · Last updated: **2026-12-02**
+Version: **v0.12.0** · Last updated: **2026-12-02**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know
 > exactly *where* to add a function. **Update this file whenever you add/move a function.**
@@ -49,6 +49,9 @@ Version: **v0.11.0** · Last updated: **2026-12-02**
   execution, no credential replay. `-js` (default true with `-authorized`).
   Runs before ACTIVE CHECKS/reflection: templated endpoints (→ `1`) join the probe
   list and harvest URLs; JS parameter names extend discovery when enabled.
+- XSS depth (v0.12): CSP policy analysis (`internal/csp`; weak vs mitigating),
+  URL-attribute context + `javascript:`/`data:` ladder, extra HTML5 payloads, and
+  postMessage origin-check findings (`internal/domxss`).
 - Compact release (v0.11): soft-404 baseline (`-soft404`), JS→checks/reflection
   handoff, and CI output (`-min-severity`, `-fail-on`, `-sarif` → `report.sarif`).
 - Self-update (v0.8.4): `arah -update` builds `@latest` with the local Go toolchain,
@@ -82,6 +85,7 @@ Version: **v0.11.0** · Last updated: **2026-12-02**
 | `internal/reflect/reflect.go` | Surface Reflection Method: harvest params, canary, classify, prove redirect/XSS | new reflection check / canary rule |
 | `internal/domxss/domxss.go` | Static DOM-XSS: URL source → HTML sink in inline/external JS | new DOM source/sink rule |
 | `internal/jsmap/jsmap.go` | JS surface: bundles, source maps, source extraction, endpoints/flags, redacted secrets | new JS rule / artifact field |
+| `internal/csp/csp.go` | CSP policy analysis: weak vs mitigating, hardening gaps | new CSP rule |
 | `internal/nuclei/nuclei.go` | Hybrid: run real nuclei, stream JSONL findings + stats | nuclei flags / tag mapping / stats parsing |
 | `internal/waf/waf.go` | WAF vendor fingerprint + block/challenge detection | new vendor or block-page marker |
 | `internal/report/report.go` | `report.md`, `report.json`, `evidence/` | output format |
@@ -208,12 +212,14 @@ Version: **v0.11.0** · Last updated: **2026-12-02**
   returns findings + one map entry; `newToken`, `withParam` (percent-encodes → shell-safe
   repro), `withRawParam` (double-encoded values), `confirmedRedirect`, `clientRedirect`,
   `breakoutProof`, `fingerprint` (filter class in `SurfaceEntry.Proof`).
-- classify: `classify` (text/attribute/unquoted/script/style/rcdata/comment), `isHTML`.
+- classify: `classify` (text/attribute/attribute-url/unquoted/script/style/rcdata/comment),
+  `urlAttribute` + `urlAttrRe` (href/src/action/formaction/data/xlink:href/…), `isHTML`.
 - control testing: `payloadLadder`, `contextPayloads` (candidate matrix per context),
   `runLadder` (decode-aware `survives`), `candidate`/`plainCand`/`entityCand`/`rawCand`/
   `doublePercent`, `candidateURL`, `payloadsEnabled`, `payloadLevel`, `maxPayloads`,
   `payloadFinding`.
-- findings: `redirectFinding`, `xssFinding` (CSP-aware severity), `manualFinding` (script context),
+- findings: `redirectFinding`, `xssFinding` (CSP-aware severity via `csp.Mitigates`),
+  `manualFinding` (script context), `manualURLFinding` (URL attribute; javascript:/data: review),
   `payloadFinding` (context payload reflected; execution unverified).
 - safety/helpers: `redirectish`, `unsafeParam` (state-changing skip), `assetPath`, `masked`,
   `sameHost`, `resolve`, `windowAround`, `slug`.
@@ -226,8 +232,11 @@ Version: **v0.11.0** · Last updated: **2026-12-02**
 - `Run(c *httpx.Client, in Input) ([]model.Finding, Stats)` — phase `DOM SURFACE`; analyses
   root + seed + ≤`MaxPages` routes and ≤`MaxScripts` same-host scripts; no payload sent.
 - `analyzePage` (inline scripts; queues same-host `src=` scripts with the referring page),
-  `analyzeScript` (source+sink co-occurrence + flow gate; tight 600-byte mode for minified
-  bundles, requires a parameter extraction), `analyzeHandlers` (inline `on*=` attributes
+  `analyzeScript` (runs `analyzeFlow` + `analyzeMessages`),
+  `analyzeFlow` (source+sink co-occurrence + flow gate; tight 600-byte mode for minified
+  bundles, requires a parameter extraction), `analyzeMessages` (message listener + sink
+  within 2 KB without `.origin` → Medium potential postMessage DOM-XSS),
+  `analyzeHandlers` (inline `on*=` attributes
   with an embedded source→sink flow), `proximityOK` (var-on-sink-line or ≤limit bytes),
   `sourceVars`, `readUse`, `stripNavLiterals` (drops fixed navigation before source match).
 - sources: `location.search/hash/href/toString`, `document.URL/documentURI/baseURI/referrer/
@@ -242,6 +251,17 @@ Version: **v0.11.0** · Last updated: **2026-12-02**
   and a `dalfox --deep-domxss` suggestion.
 - Tests: `domxss_test.go` (inline flow, external script, no sink, navigation assignment,
   no-flow-far-apart, vendor/minified skip, hash repro, deep minified mining, inline handler).
+
+### `internal/csp`
+- `type Issue{Directive,Problem,Bypass}` · `type Analysis{Present,Policy,Issues,Strong,ScriptWeak}`.
+- `Analyze(header) Analysis` — splits comma-separated policies; `parse` → directives;
+  `script()` (script-src-elem → script-src → default-src), `scriptWeak()`
+  (unsafe-inline without nonce/strict-dynamic, unsafe-eval, wildcard/bare scheme/
+  data:/blob:), `issues()` (script policy + object-src/base-uri hardening gaps).
+- `Mitigates(header) bool` — any policy with a non-weak script policy (intersection
+  semantics). Used by `reflect.severityFor` and the ACTIVE CHECKS finding.
+- Tests: `csp_test.go` (strong nonce, unsafe-inline, nonce-inert unsafe-inline,
+  host allowlist, wildcard/data, missing directives, multiple policies).
 
 ### `internal/jsmap`
 - `type Input{Base,RootBody,Seed,MaxScripts,MaxMaps,MaxMapBytes,OutDir,Extract,UI}` ·
@@ -490,6 +510,7 @@ grep -rn 'type .*struct' internal
 
 | Date | Ver | Change |
 |------|-----|--------|
+| 2026-12-02 | 0.12.0 | XSS depth: `internal/csp` policy analysis (weak vs mitigating, object-src/base-uri gaps), `severityFor` follows policy quality; reflect `attribute-url` context + `javascript:`/`data:` ladder + extra HTML5 payloads; domxss `analyzeMessages` (postMessage without origin); tests/docs. |
 | 2026-12-02 | 0.11.0 | Compact release: soft-404 baseline (`-soft404`, `checks.Stats`, `soft404.matches`); JS→checks/reflection handoff (`jsmap.ProbePaths/ProbeURLs`, `JSSurface.Params`, phase reorder); CI output (`-min-severity`, `-fail-on` exit 2, `-sarif` → `internal/report/sarif.go`); tests + docs. |
 | 2026-12-02 | 0.10.0 | JS surface (`internal/jsmap`, `-js`, `-js-scripts`, `-js-maps`, `-js-max-mb`, `-js-extract`): bundle enumeration → source-map detection/parse → first-party `sourcesContent` extraction (`js-src/`) → endpoints/routes/flags → redacted credential candidates (`jssurface.json`); Low CWE-538 + Medium CWE-798. `httpx.DoLimit/GetLimit` + `Response.Truncated` (32 MiB map cap, default 5 MiB elsewhere); tests; README/docs/STATE. |
 | 2026-12-01 | 0.9.0 | GF patterns (`internal/gf`, `-gf`, `-gf list`, `SurfaceEntry.GF`, harvest filter); deep DOM mining (`-domxss-deep`, `-domxss-scripts`, expanded sources/sinks, `analyzeHandlers`, `stripNavLiterals`); lab-derived ladder (comment/RCDATA inert breakout, entity/double-encode/case/space bypass families, `runLadder`/`survives`/`fingerprint`); tests; README/docs. |

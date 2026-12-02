@@ -12,10 +12,10 @@ emits a Markdown + JSON report where **every finding carries a copy‑paste repr
 > ⚠️ Use only against systems you are **authorized** to test. ARAH is scope‑locked, rate‑limited
 > and **GET‑only** by default — but authorization is still your responsibility.
 
-> **Status:** **v0.11.0** (2026‑12‑02) — compact release: soft‑404 baseline
-> (`-soft404`), JS→checks/reflection handoff, and CI output (`-min-severity`,
-> `-fail-on`, `-sarif`). Includes JS surface/source maps, DOM‑XSS, `surface.json`,
-> payload ladder, header forwarding and `-update`.
+> **Status:** **v0.12.0** (2026‑12‑02) — XSS depth: CSP policy analysis, URL‑attribute
+> (`javascript:`/`data:`) context, extra HTML5 ladder payloads, and postMessage
+> origin-check findings. Includes soft‑404, JS surface/source maps, CI output,
+> DOM‑XSS, `surface.json`, payload ladder, header forwarding and `-update`.
 
 ## Author & canonical repository
 
@@ -287,7 +287,8 @@ With `-authorized`, ARAH runs a reflection‑first pass after the path checks:
 2. **Canary** — one inert token per parameter. Redirect‑shaped parameters get
    `https://arah.invalid/<token>` (RFC 2606 reserved; never resolves).
 3. **Classify** — `Location` header, meta‑refresh, or JS location sink; otherwise HTML
-   text / attribute / unquoted / script / rcdata / comment.
+   text / attribute / **URL attribute** (`href`, `src`, `action`, `formaction`, `data`,
+   `xlink:href`, …) / unquoted / script / rcdata / comment.
 4. **Prove** — an inert proof string (`"'><b id=…>`) confirms raw HTML injection. ARAH
    never sends an executing payload; the manual PoC lives in the description.
 5. **Report** — evidence + `curl` repro for every hit.
@@ -297,7 +298,12 @@ With `-authorized`, ARAH runs a reflection‑first pass after the path checks:
 
 Gates: no finding without the run's canary; WAF challenge/block pages are discarded;
 state‑changing parameters are skipped; same‑host redirects are not findings; encoded
-reflections are not findings; CSP downgrades severity but does not suppress it.
+reflections are not findings. CSP severity now reflects the **policy quality**: a
+host‑allowlist policy (`'self'`, explicit hosts, no `unsafe-inline`/`unsafe-eval`)
+downgrades XSS to Medium; a weak policy (unsafe‑inline/eval, wildcard, `data:`) does
+not mitigate and stays High. URL‑attribute reflections start as a Low manual‑review
+finding; the opt‑in ladder adds `javascript:` / `data:` / encoded‑scheme payloads and
+upgrades it when one survives.
 
 #### GF‑style pattern shaping (v0.9)
 
@@ -359,6 +365,9 @@ flags URL sources (`location.search`, `location.hash`, `location.toString`,
 - **DOM mining** also covers inline event‑handler attributes that wire a source to a
   sink (`onerror="document.body.innerHTML=location.hash"`), never visible to the
   server.
+- **postMessage**: a `message` listener that reaches an HTML/JS sink within 2 KB
+  without an apparent `event.origin` check is reported as a Medium potential
+  cross-origin DOM‑XSS finding, with a cross-window repro.
 - `-domxss-deep` extends mining to minified application bundles (stricter 600‑byte
   proximity + mandatory parameter extraction keeps vendor noise out) and raises the
   script budget with `-domxss-scripts`.
@@ -499,6 +508,22 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
   as findings — ARAH backs off, honours `Retry-After`, and flags results as possibly masked.
 
 ---
+
+### v0.12.0 (XSS depth: CSP analysis, URL attributes, postMessage)
+
+- **CSP analysis** (`internal/csp`, passive): distinguishes a real mitigation
+  (nonce/hash, `strict-dynamic`, host allowlist) from a bypassable policy
+  (`unsafe-inline` without nonce, `unsafe-eval`, wildcard/bare-scheme/`data:`),
+  plus hardening gaps (`object-src`, `base-uri`). Informational finding; XSS
+  severity now follows the policy quality instead of mere header presence.
+- **URL-attribute context**: reflections inside `href/src/action/formaction/data/
+  xlink:href` are classified separately; the opt-in ladder adds `javascript:`,
+  `data:text/html`, tab/newline/entity-encoded scheme payloads.
+- **Extra HTML5 payloads** in the advanced ladder: `input autofocus onfocus`,
+  `video/source onerror`, `marquee onstart`, `svg animate onbegin`.
+- **postMessage origin check** (`internal/domxss`): message listener + sink without
+  `event.origin` validation → Medium potential cross-origin DOM-XSS.
+- Tests: CSP policy matrix, URL-attribute classification/ladder, postMessage cases.
 
 ### v0.11.0 (compact release: soft-404, JS handoff, CI output)
 

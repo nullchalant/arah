@@ -1,4 +1,4 @@
-# ARAH Capabilities & Phase Alignment — v0.11.0
+# ARAH Capabilities & Phase Alignment — v0.12.0
 
 This is the map of **what each phase does**, **what it is allowed to do**, and
 **where the boundaries are**. Use it before adding a feature: a phase that answers
@@ -61,6 +61,9 @@ header always matches the phases that actually run.
 
 ### ACTIVE CHECKS (`internal/checks`, `-authorized`)
 - Header audit (HSTS/CSP/XCTO/XFO/Referrer-Policy/Permissions-Policy).
+- **CSP policy review** (`internal/csp`, passive): flags unsafe-inline without a
+  nonce, unsafe-eval, wildcard/bare-scheme/data: sources, missing object-src/base-uri.
+  Informational; XSS severity follows the policy quality.
 - Uncommon/leaky headers (`logged-in-user`, `x-debug-*`, `x-envoy-*`, …).
 - Session-cookie flags (Secure/HttpOnly/SameSite).
 - CORS reflection/wildcard checks (one `Origin` request).
@@ -82,11 +85,13 @@ header always matches the phases that actually run.
    root page included; state-changing names skipped.
 3. **Canary** — one inert per-run token per parameter; redirect-shaped params get
    `https://arah.invalid/<token>` (absolute + protocol-relative).
-4. **Classify** — `Location`/meta-refresh/JS sink, or HTML text/attribute/unquoted/
-   script/style/rcdata/comment; encoding raw vs encoded.
+4. **Classify** — `Location`/meta-refresh/JS sink, or HTML text/attribute/URL-attribute
+   (`href/src/action/…`)/unquoted/script/style/rcdata/comment; encoding raw vs encoded.
 5. **Prove** — one inert `"'><b id=…>` string; no executing payload.
 6. **Control testing (opt-in)** — `-payloads basic|advanced` / `-payload-file`,
-   context-matched ladder, `-max-payloads`, only on confirmed contexts.
+   context-matched ladder, `-max-payloads`, only on confirmed contexts. URL
+   attributes get `javascript:`/`data:`/encoded-scheme payloads; the advanced text
+   ladder includes auto-firing HTML5 vectors.
 7. **Map** — one `surface.json` entry per tested parameter.
 
 ### DOM SURFACE (`internal/domxss`, `-authorized` + `-domxss`)
@@ -101,6 +106,8 @@ header always matches the phases that actually run.
   `dangerouslySetInnerHTML`, `v-html`, `[innerHTML]`, `bypassSecurityTrust*`.
 - Flow gate (variable on sink line or ≤3 KB; 600 bytes in minified bundles with a
   required parameter extraction), vendor filtering, fixed navigation stripped.
+- **postMessage**: a message listener reaching a sink within 2 KB without an
+  `event.origin` check → Medium potential cross-origin DOM-XSS finding.
 - Output: Medium “potential” finding + browser repro URL. **No payload sent.**
 
 ### JS SURFACE (`internal/jsmap`, `-authorized` + `-js`)
@@ -179,7 +186,7 @@ header always matches the phases that actually run.
 
 ---
 
-## 6. Audit — aligned vs. tensions (v0.11.0)
+## 6. Audit — aligned vs. tensions (v0.12.0)
 
 **Aligned:**
 
