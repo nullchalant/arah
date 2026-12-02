@@ -176,7 +176,7 @@
         <span class="badge"><b>Go</b> stdlib-only</span>
         <span class="badge"><b>GET</b> + one OPTIONS</span>
         <span class="badge"><b>MIT</b></span>
-        <span class="badge"><b>v0.12.1</b></span>
+        <span class="badge"><b>v0.13.0</b></span>
       </div>
       <div class="btns">
         <a class="btn primary" href="#install">Install</a>
@@ -188,7 +188,7 @@
 <span class="l2">█▀█ █▀▄ █▀█ █▀█</span></pre>
       <div class="name">ARAH</div>
       <div class="role">recon · assessment · proof</div>
-      <div class="ver">v0.12.1 · MIT</div>
+      <div class="ver">v0.13.0 · MIT</div>
     </div>
   </div>
 
@@ -197,7 +197,7 @@
     <div class="term">
       <div class="bar"><span class="dot d1"></span><span class="dot d2"></span><span class="dot d3"></span>
         <span class="title">arah -u https://target.example --authorized</span></div>
-<pre><span class="dm">  ▄▀█ █▀█ ▄▀█ █ █   v0.12.1</span>
+<pre><span class="dm">  ▄▀█ █▀█ ▄▀█ █ █   v0.13.0</span>
 <span class="dm">  █▀█ █▀▄ █▀█ █▀█   Adaptive Recon &amp; Assessment Harness</span>
 <span class="dm">                by nullchalant · github.com/nullchalant/arah</span>
 
@@ -241,7 +241,10 @@ go install github.com/nullchalant/arah@latest</div>
   -wordlist paths.txt -max-probes 200 -ua-file uas.txt -proxy http://127.0.0.1:8080
 
 <span class="c"># JS surface: bundles → public source maps → endpoints/flags → jssurface.json</span>
-./arah -u https://target.example --authorized -js</div>
+./arah -u https://target.example --authorized -js
+
+<span class="c"># bug-bounty report + drafts + unknowns journal</span>
+./arah -u https://target.example --authorized -program 'Example VDP' -o out/</div>
     <p class="sub">Full command map: <a href="CHEATSHEET.md">docs/CHEATSHEET.md</a>.</p>
   </section>
 
@@ -256,9 +259,10 @@ go install github.com/nullchalant/arah@latest</div>
         wordlist. Content validators, not “200 = vulnerable”, and a CSP policy review
         that separates real mitigation from bypassable policies.</p></div>
       <div class="fcard"><h3><span class="k g">03</span> Proof, not noise</h3>
-        <p>Every finding has evidence and a <code>curl</code> repro; reports are Markdown + JSON
-        with an <code>evidence/</code> folder, plus SARIF for CI (<code>-sarif</code>) and a
-        severity gate (<code>-fail-on</code>).</p></div>
+        <p>Every finding has evidence, a <code>curl</code> repro, CWE/CVSS and remediation.
+        Reports are Markdown + JSON with <code>evidence/</code>, per-finding
+        <code>submissions/</code> drafts, SARIF for CI (<code>-sarif</code>) and a severity
+        gate (<code>-fail-on</code>).</p></div>
       <div class="fcard"><h3><span class="k l">04</span> WAF-aware</h3>
         <p>Fingerprints 10+ WAF vendors, detects challenge/block pages, skips them, and backs off
         politely (<code>Retry-After</code>). No bypass traffic — by design.</p></div>
@@ -272,6 +276,10 @@ go install github.com/nullchalant/arah@latest</div>
         <p>Enumerates same-host bundles, detects public source maps, extracts first-party
         sources, maps API paths/routes/flags, and flags redacted credential candidates
         (<code>-js</code>).</p></div>
+      <div class="fcard"><h3><span class="k l">08</span> Bug-bounty report</h3>
+        <p>Tech-matched techniques, executive summary, CWE/CVSS/status/impact/remediation,
+        per-finding <code>submissions/</code> drafts, and an unknowns journal
+        (<code>journal.md</code>) for review.</p></div>
     </div>
   </section>
 

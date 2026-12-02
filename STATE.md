@@ -2,7 +2,7 @@
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
 One host, full surface: fingerprint → JS/source-map mapping → detection checks → reflection/DOM → replayable findings.
-Version: **v0.12.1** · Last updated: **2026-12-02**
+Version: **v0.13.0** · Last updated: **2026-12-02**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know
 > exactly *where* to add a function. **Update this file whenever you add/move a function.**
@@ -49,6 +49,12 @@ Version: **v0.12.1** · Last updated: **2026-12-02**
   execution, no credential replay. `-js` (default true with `-authorized`).
   Runs before ACTIVE CHECKS/reflection: templated endpoints (→ `1`) join the probe
   list and harvest URLs; JS parameter names extend discovery when enabled.
+- Bug-bounty reporting (v0.13, `internal/report`): `Enrich` adds CWE/CVSS/status/
+  impact/remediation/expected/technique/refs; full report (run config, scope,
+  exec summary, overview, per-finding sections); tech-matched technique matrix;
+  `submissions/` drafts; SARIF cwe/status/cvss. Unknowns journal
+  (`internal/journal`): unmatched tech, unclassified findings, unusual headers →
+  `journal.json`/`journal.md` with suggestions (human review only).
 - XSS depth (v0.12): CSP policy analysis (`internal/csp`; weak vs mitigating),
   URL-attribute context + `javascript:`/`data:` ladder, extra HTML5 payloads, and
   postMessage origin-check findings (`internal/domxss`).
@@ -87,6 +93,9 @@ Version: **v0.12.1** · Last updated: **2026-12-02**
 | `internal/domxss/domxss.go` | Static DOM-XSS: URL source → HTML sink in inline/external JS | new DOM source/sink rule |
 | `internal/jsmap/jsmap.go` | JS surface: bundles, source maps, source extraction, endpoints/flags, redacted secrets | new JS rule / artifact field |
 | `internal/csp/csp.go` | CSP policy analysis: weak vs mitigating, hardening gaps | new CSP rule |
+| `internal/report/enrich.go` | Finding metadata (CWE/CVSS/status/impact/remediation/refs) + tech text/techniques | new finding class / tech text |
+| `internal/report/submissions.go` | Per-finding bug-bounty drafts + index | submission format |
+| `internal/journal/journal.go` | Unknowns journal (dedupe, JSON + markdown, suggestions) | new journal source/kind |
 | `internal/nuclei/nuclei.go` | Hybrid: run real nuclei, stream JSONL findings + stats | nuclei flags / tag mapping / stats parsing |
 | `internal/waf/waf.go` | WAF vendor fingerprint + block/challenge detection | new vendor or block-page marker |
 | `internal/report/report.go` | `report.md`, `report.json`, `evidence/` | output format |
@@ -320,13 +329,36 @@ Version: **v0.12.1** · Last updated: **2026-12-02**
 - Tests: `waf_test.go` (CF challenge, Incapsula/F5 block, benign page, plain 403, vendor-only cookie).
 
 ### `internal/report`
-- `Write(outdir string, rep model.Report) (mdPath, jsonPath string, err error)` — also writes
-  `surface.json` when `rep.Surface` is non-empty; `buildMD` renders the `JSSurface` section
-  (bundles, endpoints, flags, params, redacted candidates) when `rep.JSSurface` is set.
+- `Write(outdir string, rep model.Report, opt Options) (mdPath, jsonPath string, err error)` —
+  enriches findings, builds the technique matrix, writes `report.json`, `evidence/`,
+  `surface.json`, `report.md`; `Options{Submissions, MinSeverity, Program}` also writes
+  `submissions/`.
+- `Options{Submissions bool; MinSeverity model.Severity; Program string}`.
+- `Enrich(f *model.Finding, tech []model.TechResult)` — fills CWE/CVSS/status/impact/
+  remediation/expected/technique/references; keeps nuclei-provided CWE/CVSS; appends
+  tech-specific text (`techTexts`) only where it applies.
+- `metaFor(f)` — class table (reflected XSS, payload ladder, URL attribute, postMessage,
+  DOM, open redirect, source map, secret candidate, nuclei, exposure/config titles by
+  title, generic IDs, category fallback). `exposureMeta`, `cweURL`.
+- `TechniquesFor(tech)` — tech-matched technique rows with manual follow-ups.
+- report sections: `writeRunTable`, `writeScope`, `writeSummary`, `writeOverview`,
+  `writeFindings`, `writeTechniques`, `writeAppendix`; `jsMapCount`, `runOr`,
+  `escapeTable`, `sanitize`.
+- `writeSubmissions` / `buildSubmission` — one draft per finding (min severity + program)
+  with summary/asset/severity/repro/evidence/impact/remediation/scope/references.
 - `WriteSARIF(outdir, rep, toolVersion) (path, err)` — SARIF 2.1.0 (`report.sarif`), one rule
-  per finding ID, result level error/warning/note (`sarifLevel`), artifact URI = finding URL
-  (target fallback). Tests: `sarif_test.go`.
-- `buildMD(rep) string` · `sanitize(s) string`.
+  per finding ID, level error/warning/note (`sarifLevel`), artifact URI = finding URL
+  (target fallback), properties cwe/status/cvss. Tests: `sarif_test.go`.
+- Tests: `report_test.go` (enrichment, tech context, technique matrix, report sections,
+  submissions filtering, no-submissions mode).
+
+### `internal/journal`
+- `Entry{Kind,Value,Evidence,Phase,Host,Suggestion,FirstSeen,LastSeen,Count}` ·
+  `Store{Path,Max,Entries,index,New,Overflow}`.
+- `New(path,max)` · `Load(path,max)` (missing file = empty) · `Add(kind,value,evidence,phase,host)`
+  (dedupe, count++, cap) · `Save()` (JSON + grouped Markdown) · `Markdown()` · `suggest(kind)`.
+- Journal kinds wired in `main`: `tech-unmatched` (`techHints`), `interesting-header`
+  (`journalHeader`), `unclassified-finding` (enriched `Technique == "Manual review"`).
 
 ---
 
@@ -490,7 +522,8 @@ grep -rn 'type .*struct' internal
 `-js` `-js-scripts` `-js-maps` `-js-max-mb` `-js-extract` `-urls`
 `-param-words` `-gau` `-crawl-pages` `-max-params` `-payloads` `-payload-file` `-max-payloads`
 `-proxy` `-timeout` `-retries` `-header` `-cookie` `-insecure` `-threads` `-silent` `-json`
-`-min-severity` `-fail-on` `-sarif` `-no-color` `-version` `-update`
+`-min-severity` `-fail-on` `-sarif` `-submissions` `-submissions-min` `-program`
+`-journal` `-journal-max` `-no-color` `-version` `-update`
 
 ---
 
@@ -515,6 +548,7 @@ grep -rn 'type .*struct' internal
 | Date | Ver | Change |
 |------|-----|--------|
 | 2026-12-02 | — | `docs/CHEATSHEET.md`: goal→command map, JS/XSS/DOM/CI flags, lab recipes, troubleshooting; linked from README + landing page + file map. |
+| 2026-12-02 | 0.13.0 | Bug-bounty reporting: `report.Enrich` (CWE/CVSS/status/impact/remediation/expected/technique/refs), tech text + `TechniquesFor`, full report sections, `submissions/` drafts (`-submissions`, `-submissions-min`, `-program`); `model.RunInfo`/`Technique`; nuclei CWE/CVSS/refs; SARIF properties; `internal/journal` (journal.json/.md, `-journal`, `-journal-max`); tests/docs. |
 | 2026-12-02 | 0.12.1 | Grouped `-h` help: `usage()`/`usageGroups`/`printFlag`/`defaultSuffix`, named sections, examples, doc links, “Other” fallback. |
 | 2026-12-02 | 0.12.0 | XSS depth: `internal/csp` policy analysis (weak vs mitigating, object-src/base-uri gaps), `severityFor` follows policy quality; reflect `attribute-url` context + `javascript:`/`data:` ladder + extra HTML5 payloads; domxss `analyzeMessages` (postMessage without origin); tests/docs. |
 | 2026-12-02 | 0.11.0 | Compact release: soft-404 baseline (`-soft404`, `checks.Stats`, `soft404.matches`); JS→checks/reflection handoff (`jsmap.ProbePaths/ProbeURLs`, `JSSurface.Params`, phase reorder); CI output (`-min-severity`, `-fail-on` exit 2, `-sarif` → `internal/report/sarif.go`); tests + docs. |

@@ -52,10 +52,17 @@ type njson struct {
 	MatchedAt   string `json:"matched-at"`
 	Host        string `json:"host"`
 	Info        struct {
-		Name        string   `json:"name"`
-		Severity    string   `json:"severity"`
-		Description string   `json:"description"`
-		Tags        []string `json:"tags"`
+		Name           string   `json:"name"`
+		Severity       string   `json:"severity"`
+		Description    string   `json:"description"`
+		Tags           []string `json:"tags"`
+		Reference      []string `json:"reference"`
+		Classification struct {
+			CVEID       []string `json:"cve-id"`
+			CWEID       []string `json:"cwe-id"`
+			CVSSMetrics string   `json:"cvss-metrics"`
+			CVSSScore   float64  `json:"cvss-score"`
+		} `json:"classification"`
 	} `json:"info"`
 }
 
@@ -113,6 +120,18 @@ func parseFinding(line, target string) (model.Finding, bool) {
 		Description: n.Info.Description,
 		Repro:       "nuclei -u " + target + " -t " + n.TemplateID + " -jsonl -nc",
 		Source:      "nuclei",
+		Status:      "template-reported",
+		References:  n.Info.Reference,
+		Technique:   "nuclei template " + n.TemplateID,
+	}
+	if len(n.Info.Classification.CWEID) > 0 {
+		f.CWE = n.Info.Classification.CWEID[0]
+	}
+	if n.Info.Classification.CVSSScore > 0 {
+		f.CVSSScore = n.Info.Classification.CVSSScore
+	}
+	if n.Info.Classification.CVSSMetrics != "" {
+		f.CVSS = n.Info.Classification.CVSSMetrics
 	}
 	if f.URL == "" {
 		f.URL = n.Host

@@ -225,7 +225,7 @@ func Run(c *httpx.Client, in Input) ([]model.Finding, Stats, *model.JSSurface) {
 	}
 
 	if len(hints) > 0 {
-		f := secretFinding(hints, surface.SourcesDir)
+		f := secretFinding(hints, surface.SourcesDir, in.Base)
 		findings = append(findings, f)
 		hit(f)
 		stats.Secrets = len(hints)
@@ -547,7 +547,7 @@ func mapFinding(b model.JSBundle, sources []string) model.Finding {
 }
 
 // secretFinding aggregates redacted credential candidates into one finding.
-func secretFinding(hints []model.JSSecretHint, sourcesDir string) model.Finding {
+func secretFinding(hints []model.JSSecretHint, sourcesDir, base string) model.Finding {
 	sev := model.SevLow
 	var ev strings.Builder
 	for i, h := range hints {
@@ -576,8 +576,8 @@ func secretFinding(hints []model.JSSecretHint, sourcesDir string) model.Finding 
 		Title:    "Hardcoded credential candidate in client-side JavaScript (CWE-798)",
 		Severity: sev,
 		Category: "secret",
-		Target:   hints[0].File,
-		URL:      hints[0].File,
+		Target:   base,
+		URL:      base,
 		Evidence: ev.String(),
 		Repro: "# review the extracted source and the public bundle; do not replay an out-of-scope credential\n" +
 			"grep -rn 'AKIA\\|BEGIN .*PRIVATE KEY\\|gh[pousr]_\\|xox\\|sk_live_\\|botframework.com/embed' js-src/",

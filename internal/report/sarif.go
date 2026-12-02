@@ -27,6 +27,9 @@ func WriteSARIF(outdir string, rep model.Report, toolVersion string) (string, er
 				Properties: map[string]any{
 					"category": f.Category,
 					"severity": string(f.Severity),
+					"cwe":      f.CWE,
+					"status":   f.Status,
+					"cvss":     f.CVSSScore,
 				},
 			})
 		}
@@ -46,6 +49,9 @@ func WriteSARIF(outdir string, rep model.Report, toolVersion string) (string, er
 				"category": f.Category,
 				"severity": string(f.Severity),
 				"source":   f.Source,
+				"cwe":      f.CWE,
+				"status":   f.Status,
+				"cvss":     f.CVSSScore,
 			},
 		}
 		if uri != "" {

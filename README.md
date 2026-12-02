@@ -12,11 +12,13 @@ emits a Markdown + JSON report where **every finding carries a copy‑paste repr
 > ⚠️ Use only against systems you are **authorized** to test. ARAH is scope‑locked, rate‑limited
 > and **GET‑only** by default — but authorization is still your responsibility.
 
-> **Status:** **v0.12.1** (2026‑12‑02) — grouped `arah -h` help (named sections:
-> target/modes, recon, reflection/XSS, DOM, JS, nuclei, identity, output/CI,
-> maintenance). Includes v0.12.0 XSS depth: CSP policy analysis, URL‑attribute
-> (`javascript:`/`data:`) context, HTML5 ladder payloads, postMessage origin
-> checks; plus soft‑404, JS/source maps, CI output, `surface.json` and `-update`.
+> **Status:** **v0.13.0** (2026‑12‑02) — bug‑bounty‑grade reporting: CWE/CVSS/status/
+> impact/remediation enrichment, executive summary, overview table, tech‑matched
+> techniques with follow‑ups, per‑finding `submissions/` drafts (`-submissions`,
+> `-submissions-min`, `-program`), and an **unknowns journal** (`-journal`) for
+> unmatched tech, unclassified findings and unusual headers. Includes grouped help,
+> XSS depth (CSP, URL attributes, postMessage), soft‑404, JS surface/source maps,
+> CI output, `surface.json` and `-update`.
 
 ## Author & canonical repository
 
@@ -60,6 +62,11 @@ Most tooling is built for *breadth* (scan a thousand hosts). ARAH is built for *
   catches client‑side XSS that server‑side reflection can never see.
 - **JS surface**: same‑host bundles → public source maps → extracted sources, API paths,
   client routes, feature flags, and redacted credential candidates (`-js`).
+- **Bug‑bounty report**: every finding enriched with CWE, indicative CVSS, status,
+  impact, remediation and references; a per‑finding `submissions/` draft and a
+  tech‑matched technique matrix with manual follow‑ups.
+- **Unknowns journal**: unmatched tech, unclassified findings and unusual headers are
+  persisted to `journal.json` / `journal.md` for human review — never auto‑merged.
 - Zero dependencies: `go build` → one static binary.
 
 ---
@@ -243,15 +250,46 @@ gau target.example | ./arah -u https://target.example --authorized -xss -urls -
 | `-min-severity` | `info` | Minimum severity written to `report.md` / `report.json` / SARIF (`info`…`critical`) |
 | `-fail-on` | — | Exit code 2 when any finding is at/above this severity (CI gate) |
 | `-sarif` | `false` | Write `report.sarif` (SARIF 2.1.0) |
+| `-submissions` | `true` | Write per-finding bug-bounty drafts to `<out>/submissions/` |
+| `-submissions-min` | `low` | Minimum severity for submission drafts (`info`…`critical`) |
+| `-program` | — | Program name shown in the report and drafts |
+| `-journal` | — | Unknowns journal path (default `<out>/journal.json`; `off` disables) |
+| `-journal-max` | `300` | Max journal entries (10–2000) |
 | `-no-color` | `false` | Disable ANSI colours in the live UI (also honours `NO_COLOR`) |
 | `-version` | `false` | Print the version and exit |
 | `-update` | `false` | Self-update to the latest module (`go install` + atomic replace) |
 
-Output: `report.md`, `report.json`, `evidence/<finding>.txt`, plus `jssurface.json`
-and `js-src/` when the JS pass runs, and `report.sarif` with `-sarif`.
+Output: `report.md`, `report.json`, `evidence/<finding>.txt`, `submissions/` drafts
+(low+ by default), `journal.json` / `journal.md` when unfamiliar observations exist,
+plus `jssurface.json` and `js-src/` when the JS pass runs, and `report.sarif` with
+`-sarif`.
 
 **One-page command map:** [`docs/CHEATSHEET.md`](docs/CHEATSHEET.md) — goal → command,
-JS surface, reflection/XSS, DOM/postMessage, CI, lab recipes, troubleshooting.
+JS surface, reflection/XSS, DOM/postMessage, reporting/CI, lab recipes, troubleshooting.
+
+### Bug-bounty reporting
+
+```bash
+arah -u https://target --authorized -program 'Example VDP' -o out/
+# out/report.md          full assessment document (scope, exec summary, overview,
+#                        per-finding steps/evidence/impact/remediation/references)
+# out/submissions/       one draft per finding (low+ by default) + README index
+# out/journal.md         unfamiliar observations (tech, findings, headers)
+# out/report.sarif        with -sarif
+```
+
+- Finding metadata: **CWE**, **indicative CVSS**, **status** (confirmed /
+  potential / candidate / informational / template-reported), impact,
+  remediation, expected result, technique, references.
+- **Tech-matched techniques**: the detected stack selects the technique table
+  (WordPress REST/XML-RPC, Spring Actuator, Laravel Telescope, IIS config,
+  Angular CSTI, SPA source maps, WAF masking, …) with manual follow-ups.
+- **Journal**: unmatched `Server`/`X-Powered-By`/cookie signals, unclassified
+  findings and unusual headers are appended to a deduped store with a suggestion
+  (`add a tech signature`, `add a report class`, …). Review first; ARAH never
+  edits its own signature/wordlist databases.
+- `-submissions-min info` includes informational drafts; `-submissions=false`
+  writes only the report.
 
 ### Custom wordlists & User-Agent lists
 
@@ -512,6 +550,27 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
   as findings — ARAH backs off, honours `Retry-After`, and flags results as possibly masked.
 
 ---
+
+### v0.13.0 (bug-bounty reporting + unknowns journal)
+
+- **Finding enrichment**: `report.Enrich` adds CWE, indicative CVSS, status
+  (confirmed/potential/candidate/informational/template-reported), impact,
+  remediation, expected result, technique and references. Nuclei templates keep
+  their own CWE/CVSS/references.
+- **Full report**: run configuration (mode, rate, UA, headers by name, phases,
+  requests), scope & methodology, executive summary, findings overview table, and
+  per-finding steps/evidence/impact/remediation/references.
+- **Tech-matched techniques**: detected stack → technique table and manual
+  follow-ups (WordPress, Spring Boot, Laravel, IIS/ASP.NET, Tomcat, Jenkins,
+  Angular, SPA frameworks, jQuery, web servers, Python frameworks, PHP, CMS, WAF).
+- **Submissions**: `<out>/submissions/NN-<sev>-<id>.md` per finding (default low+)
+  + README index; `-submissions-min`, `-program`, `-submissions=false`.
+- **Unknowns journal** (`internal/journal`): deduped `journal.json` + grouped
+  `journal.md` for unmatched tech, unclassified findings and unusual headers, with
+  suggestions; `-journal <path>` / `off`, `-journal-max`.
+- SARIF rules/results now carry `cwe`, `status` and `cvss` properties.
+- Tests: enrichment classes/tech context, technique matrix, report sections,
+  submissions filtering, journal dedupe/save/load/cap.
 
 ### v0.12.1 (grouped help)
 

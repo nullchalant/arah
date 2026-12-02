@@ -1,4 +1,4 @@
-# ARAH Capabilities & Phase Alignment — v0.12.0
+# ARAH Capabilities & Phase Alignment — v0.13.0
 
 This is the map of **what each phase does**, **what it is allowed to do**, and
 **where the boundaries are**. Use it before adding a feature: a phase that answers
@@ -143,10 +143,29 @@ header always matches the phases that actually run.
 
 ### REPORT (`internal/report`, always)
 - `report.md`, `report.json`, `evidence/<id>.txt`.
+- **Enrichment** (`Enrich`): CWE, indicative CVSS, status, impact, remediation,
+  expected result, technique and references per finding; tech-specific text is
+  appended only where it applies.
+- **Assessment document**: run configuration (mode, rate, UA, header names, phases,
+  requests), scope/methodology, executive summary, findings overview table, and
+  per-finding steps/evidence/impact/remediation/references.
+- **Tech-matched techniques**: detected stack → technique table + manual follow-ups.
+- **Submissions**: `submissions/NN-<sev>-<id>.md` per finding (default low+) plus an
+  index; `-submissions`, `-submissions-min`, `-program`.
 - `surface.json` when the reflection map is non-empty; `jssurface.json` and `js-src/`
   when the JS pass runs.
-- `report.sarif` (2.1.0) with `-sarif`; `-min-severity` filters the report/SARIF;
-  `-fail-on` sets exit code 2 without aborting the report.
+- `report.sarif` (2.1.0) with `-sarif`; rules/results carry cwe/status/cvss.
+  `-min-severity` filters the report/SARIF; `-fail-on` sets exit code 2 without
+  aborting the report.
+
+### JOURNAL (`internal/journal`, end of run)
+- Persists unfamiliar observations to `<out>/journal.json` + grouped `journal.md`
+  (deduped with first/last seen and counts, bounded by `-journal-max`).
+- Sources: unmatched `Server`/`X-Powered-By`/cookie signals, unclassified findings
+  (`Technique: Manual review`), unusual debug/backend headers.
+- Each entry carries a suggestion (add a tech signature, report class, header rule).
+  **Human review only** — ARAH never edits its own signature/wordlist databases.
+- `-journal <path>` (default `<out>/journal.json`) or `off`.
 - Severity-sorted findings; dedupe is URL+title (keeps the more severe).
 
 ---
@@ -186,7 +205,7 @@ header always matches the phases that actually run.
 
 ---
 
-## 6. Audit — aligned vs. tensions (v0.12.0)
+## 6. Audit — aligned vs. tensions (v0.13.0)
 
 **Aligned:**
 
@@ -260,6 +279,10 @@ arah -u https://target --authorized -js -js-scripts 10 -js-maps 2 -js-extract=fa
 # CI: report from medium up, fail on high, machine-readable SARIF
 arah -u https://target --authorized -min-severity medium -fail-on high -sarif
 # → report.md / report.json / report.sarif; exit 2 when a high+ finding exists
+
+# Bug-bounty report: enriched findings + per-finding drafts + unknowns journal
+arah -u https://target --authorized -program 'Example VDP' -o out/
+# → out/report.md, out/submissions/, out/journal.md
 ```
 
 ---

@@ -56,6 +56,8 @@ Produces `out/report.md`, `report.json`, `evidence/`, `jssurface.json`, `js-src/
 | Path checks only | `arah -u https://t --authorized -surface=false -domxss=false -js=false` |
 | DOM/postic only | `arah -u https://t --authorized -domxss -surface=false -js=false` |
 | CI gate | `arah -u https://t --authorized -min-severity medium -fail-on high -sarif` |
+| Bug-bounty report + drafts | `arah -u https://t --authorized -program 'Program' -o out/` |
+| Review unknowns | open `<out>/journal.md` and promote items manually |
 | Machine JSON | `arah -u https://t --authorized -json` |
 | Silent/scripted | `arah -u https://t --authorized -silent -o out/` |
 
@@ -170,6 +172,26 @@ arah -u https://t --authorized -ua-file uas.txt
 - `-header User-Agent` becomes the effective UA.
 
 ---
+
+## Bug-bounty report & submissions
+
+```bash
+arah -u https://t --authorized -program 'Example VDP' -o out/
+arah -u https://t --authorized -submissions-min info    # include informational drafts
+arah -u https://t --authorized -submissions=false       # report only
+arah -u https://t --authorized -journal off             # disable the unknowns journal
+arah -u https://t --authorized -journal ~/notes/journal.json
+```
+
+Outputs:
+
+```
+out/report.md          scope, exec summary, overview, per-finding BB sections
+out/report.json        enriched findings (cwe/cvss/status/impact/remediation/refs)
+out/submissions/       one draft per finding + README index
+out/journal.json/.md   unmatched tech, unclassified findings, unusual headers
+out/report.sarif       with -sarif
+```
 
 ## Output & CI
 

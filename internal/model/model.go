@@ -47,6 +47,38 @@ type Finding struct {
 	Description string   `json:"description,omitempty"`
 	Tech        []string `json:"tech,omitempty"`
 	Source      string   `json:"source"` // "arah" | "nuclei"
+
+	// Assessment metadata filled by report.Enrich (bug-bounty report fields).
+	CWE         string   `json:"cwe,omitempty"`
+	CVSS        string   `json:"cvss,omitempty"` // vector
+	CVSSScore   float64  `json:"cvss_score,omitempty"`
+	Status      string   `json:"status,omitempty"` // confirmed | potential | candidate | informational | template-reported
+	Impact      string   `json:"impact,omitempty"`
+	Remediation string   `json:"remediation,omitempty"`
+	Expected    string   `json:"expected,omitempty"`
+	Technique   string   `json:"technique,omitempty"`
+	References  []string `json:"references,omitempty"`
+}
+
+// RunInfo is the sanitized, report-friendly description of one run.
+type RunInfo struct {
+	Version  string   `json:"version"`
+	Mode     string   `json:"mode"` // passive | authorized
+	Rate     int      `json:"rate"`
+	UA       string   `json:"ua,omitempty"`
+	Proxy    string   `json:"proxy,omitempty"`   // masked
+	Headers  []string `json:"headers,omitempty"` // header names only
+	Cookie   bool     `json:"cookie,omitempty"`
+	Phases   []string `json:"phases,omitempty"`
+	Requests int      `json:"requests,omitempty"`
+	Program  string   `json:"program,omitempty"`
+}
+
+// Technique is one tech-matched technique and its manual follow-up.
+type Technique struct {
+	Tech     string `json:"tech"`
+	Name     string `json:"name"`
+	FollowUp string `json:"follow_up,omitempty"`
 }
 
 // TechResult is a detected technology.
@@ -138,5 +170,7 @@ type Report struct {
 	Findings   []Finding      `json:"findings"`
 	Surface    []SurfaceEntry `json:"surface,omitempty"`
 	JSSurface  *JSSurface     `json:"js_surface,omitempty"`
+	Techniques []Technique    `json:"techniques,omitempty"`
+	Run        *RunInfo       `json:"run,omitempty"`
 	Notes      []string       `json:"notes,omitempty"`
 }

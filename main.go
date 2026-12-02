@@ -32,6 +32,7 @@ import (
 	"github.com/nullchalant/arah/internal/domxss"
 	"github.com/nullchalant/arah/internal/gf"
 	"github.com/nullchalant/arah/internal/httpx"
+	"github.com/nullchalant/arah/internal/journal"
 	"github.com/nullchalant/arah/internal/jsmap"
 	"github.com/nullchalant/arah/internal/model"
 	"github.com/nullchalant/arah/internal/nuclei"
@@ -43,7 +44,7 @@ import (
 )
 
 const (
-	version   = "0.12.1"
+	version   = "0.13.0"
 	name      = "ARAH"
 	expanded  = "Adaptive Recon & Assessment Harness"
 	author    = "nullchalant"
@@ -73,6 +74,11 @@ func main() {
 		minSev     = flag.String("min-severity", "info", "minimum severity written to the report (info|low|medium|high|critical)")
 		failOn     = flag.String("fail-on", "", "exit code 2 when a finding at/above this severity exists (info|low|medium|high|critical)")
 		sarifOut   = flag.Bool("sarif", false, "write report.sarif (SARIF 2.1.0)")
+		subsFlag   = flag.Bool("submissions", true, "write per-finding bug-bounty submission drafts to <out>/submissions/")
+		subsMin    = flag.String("submissions-min", "low", "minimum severity for submission drafts (info|low|medium|high|critical)")
+		program    = flag.String("program", "", "program name shown in the report and submissions")
+		journalArg = flag.String("journal", "", "unknowns journal path (default <out>/journal.json; 'off' disables)")
+		journalMax = flag.Int("journal-max", 300, "max journal entries (10-2000)")
 		noColor    = flag.Bool("no-color", false, "disable ANSI colours in the live UI")
 		maxProbes  = flag.Int("max-probes", 120, "hard cap on probe paths per run (10-1000)")
 		soft404    = flag.Bool("soft404", true, "suppress wildcard/catch-all probe responses using a random-path baseline")
@@ -187,6 +193,33 @@ func main() {
 		failRank = severityRank(*failOn)
 		if failRank == 0 {
 			prog.Warn("fail-on: unknown %q (use info|low|medium|high|critical) — disabled", *failOn)
+		}
+	}
+	subsRank := severityRank(*subsMin)
+	if subsRank == 0 {
+		prog.Warn("submissions-min: unknown %q (use info|low|medium|high|critical) — defaulting to low", *subsMin)
+		subsRank = model.SevLow.Rank()
+		*subsMin = "low"
+	}
+	subsSeverity := model.Severity(strings.ToLower(*subsMin))
+	if *journalMax < 10 {
+		*journalMax = 10
+	}
+	if *journalMax > 2000 {
+		*journalMax = 2000
+	}
+	journalOn := !strings.EqualFold(strings.TrimSpace(*journalArg), "off")
+	journalPath := strings.TrimSpace(*journalArg)
+	if journalPath == "" {
+		journalPath = filepath.Join(*outdir, "journal.json")
+	}
+	var jr *journal.Store
+	if journalOn {
+		var jerr error
+		jr, jerr = journal.Load(journalPath, *journalMax)
+		if jerr != nil {
+			prog.Warn("journal: %v — starting a new journal", jerr)
+			jr = journal.New(journalPath, *journalMax)
 		}
 	}
 
@@ -480,6 +513,19 @@ func main() {
 	if w := wafFromTech(info.Tech); len(w) > 0 {
 		prog.Info("waf/cdn: %s", strings.Join(w, ", "))
 	}
+	if jr != nil {
+		if len(info.Tech) == 0 {
+			if hints := techHints(info); hints != "" {
+				jr.Add("tech-unmatched", hints, "root response did not match a tech signature", "fingerprint", host)
+			}
+		}
+		for name := range info.Headers {
+			l := strings.ToLower(name)
+			if journalHeader(l) {
+				jr.Add("interesting-header", l, "header observed on the root response", "recon", host)
+			}
+		}
+	}
 
 	var findings []model.Finding
 
@@ -682,6 +728,18 @@ func main() {
 		}
 	}
 
+	// Unclassified findings are candidates for a new report class.
+	if jr != nil {
+		for i := range findings {
+			report.Enrich(&findings[i], info.Tech)
+		}
+		for _, f := range findings {
+			if f.Technique == "Manual review" {
+				jr.Add("unclassified-finding", f.ID+" | "+f.Title, f.URL, "report", host)
+			}
+		}
+	}
+
 	for _, p := range reachable {
 		notes = append(notes, "reachable: "+p)
 	}
@@ -737,6 +795,68 @@ func main() {
 		return findings[i].Severity.Rank() > findings[j].Severity.Rank()
 	})
 
+	subsCount := 0
+	if *subsFlag {
+		for _, f := range findings {
+			if f.Severity.Rank() >= subsRank {
+				subsCount++
+			}
+		}
+		notes = append(notes, fmt.Sprintf("submission drafts: %d (minimum %s) under submissions/.",
+			subsCount, strings.ToLower(*subsMin)))
+	}
+	if jr != nil && len(jr.Entries) > 0 {
+		if md, jerr := jr.Save(); jerr != nil {
+			prog.Warn("journal: %v", jerr)
+			notes = append(notes, "journal save failed: "+jerr.Error())
+		} else {
+			notes = append(notes, fmt.Sprintf("journal: %d new unfamiliar observation(s) → %s", jr.New, md))
+			if jr.New > 0 || jr.Overflow > 0 {
+				prog.OK("journal: %d new observation(s) → %s", jr.New, md)
+			}
+		}
+	}
+
+	headerNames := make([]string, 0, len(hdrs))
+	for k := range hdrs {
+		headerNames = append(headerNames, k)
+	}
+	sort.Strings(headerNames)
+	var phasesRun []string
+	phasesRun = append(phasesRun, "recon", "fingerprint")
+	if jsOn {
+		phasesRun = append(phasesRun, "js")
+	}
+	if *authorized {
+		phasesRun = append(phasesRun, "checks")
+	}
+	if surfaceOn {
+		phasesRun = append(phasesRun, "reflection")
+	}
+	if domOn {
+		phasesRun = append(phasesRun, "dom")
+	}
+	if nucleiOn {
+		phasesRun = append(phasesRun, "nuclei")
+	}
+	phasesRun = append(phasesRun, "report")
+	mode := "passive"
+	if *authorized {
+		mode = "authorized"
+	}
+	runInfo := &model.RunInfo{
+		Version:  version,
+		Mode:     mode,
+		Rate:     *rate,
+		UA:       ua,
+		Proxy:    maskProxy(*proxyFlag),
+		Headers:  headerNames,
+		Cookie:   *cookieFlag != "",
+		Phases:   phasesRun,
+		Requests: int(httpx.Requests()),
+		Program:  *program,
+	}
+
 	rep := model.Report{
 		Tool:   name + " — " + expanded + " (v" + version + ", by " + author + " · " + repo + ")",
 		Target: base, Host: host,
@@ -745,11 +865,16 @@ func main() {
 		TLS: info.TLS, Tech: info.Tech,
 		Routes: info.Routes, Robots: info.Robots, Sitemap: info.Sitemap,
 		Findings: findings, Surface: surfaceStats.Map, JSSurface: jsSurface, Notes: notes,
+		Run: runInfo,
 		WAF: wafFromTech(info.Tech),
 	}
 
-	prog.Phase("REPORT", "markdown · json · evidence")
-	mdPath, jsonPath, err := report.Write(*outdir, rep)
+	prog.Phase("REPORT", "markdown · json · evidence · submissions")
+	mdPath, jsonPath, err := report.Write(*outdir, rep, report.Options{
+		Submissions: *subsFlag,
+		MinSeverity: subsSeverity,
+		Program:     *program,
+	})
 	if err != nil {
 		if prog.Enabled() {
 			prog.Err("report write failed: %v", err)
@@ -761,6 +886,9 @@ func main() {
 	prog.OK("wrote %d finding(s) → %s", len(findings), *outdir)
 	if len(surfaceStats.Map) > 0 {
 		prog.OK("surface map: %d parameter(s) → %s/surface.json", len(surfaceStats.Map), *outdir)
+	}
+	if *subsFlag && subsCount > 0 {
+		prog.OK("submission drafts: %d → %s/submissions/", subsCount, *outdir)
 	}
 	if *sarifOut {
 		if sp, serr := report.WriteSARIF(*outdir, rep, version); serr != nil {
@@ -806,7 +934,10 @@ var usageGroups = []usageGroup{
 	{"Identity, transport & stealth", []string{
 		"ua", "ua-file", "ua-random", "proxy", "timeout", "retries", "header", "cookie", "insecure",
 	}},
-	{"Output & CI", []string{"o", "json", "min-severity", "fail-on", "sarif", "silent", "no-color"}},
+	{"Output & CI", []string{
+		"o", "json", "min-severity", "fail-on", "sarif", "submissions",
+		"submissions-min", "program", "journal", "journal-max", "silent", "no-color",
+	}},
 	{"Maintenance", []string{"version", "update"}},
 }
 
@@ -1164,6 +1295,41 @@ func headerValue(h map[string]string, key string) string {
 		}
 	}
 	return ""
+}
+
+// techHints summarises the root signals when no tech signature matched.
+func techHints(info *recon.Info) string {
+	var parts []string
+	if s := strings.TrimSpace(info.Server); s != "" {
+		parts = append(parts, "server="+s)
+	}
+	if p := strings.TrimSpace(info.PoweredBy); p != "" {
+		parts = append(parts, "x-powered-by="+p)
+	}
+	var cookies []string
+	for _, sc := range info.Headers.Values("Set-Cookie") {
+		name := strings.TrimSpace(strings.SplitN(sc, "=", 2)[0])
+		if name != "" {
+			cookies = append(cookies, name)
+		}
+	}
+	if len(cookies) > 0 {
+		parts = append(parts, "cookies="+strings.Join(cookies, ","))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// journalHeader mirrors the interesting-header set without importing checks.
+func journalHeader(l string) bool {
+	switch l {
+	case "logged-in-user", "x-debug-token", "x-debug-token-link", "x-backend-server",
+		"x-application-context", "x-instance-id", "x-server-name", "x-forwarded-server",
+		"server-timing", "x-real-ip", "x-original-url", "x-rewrite-url":
+		return true
+	}
+	return strings.HasPrefix(l, "x-debug-") ||
+		strings.HasPrefix(l, "x-envoy-") ||
+		strings.HasPrefix(l, "x-backend-")
 }
 
 // severityRank maps a severity word to the model's rank; 0 = unknown/off.
