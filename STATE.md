@@ -1,6 +1,7 @@
 # ARAH — Developer STATE & Function Map
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
+One host, full surface: fingerprint → JS/source-map mapping → detection checks → reflection/DOM → replayable findings.
 Version: **v0.11.0** · Last updated: **2026-12-02**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know

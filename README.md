@@ -2,7 +2,7 @@
 
 **created by nullchalant**
 
-**Single-target recon → tech-detect → detection checks → PoC.**
+**One host, full surface: fingerprint → JS/source-map mapping → detection checks → reflection/DOM → replayable findings.**
 
 ARAH is a compact, dependency-free (Go stdlib only) harness for assessing **one host at a time**:
 it fingerprints the stack, runs a curated set of safe detection checks, optionally orchestrates
@@ -12,9 +12,10 @@ emits a Markdown + JSON report where **every finding carries a copy‑paste repr
 > ⚠️ Use only against systems you are **authorized** to test. ARAH is scope‑locked, rate‑limited
 > and **GET‑only** by default — but authorization is still your responsibility.
 
-> **Status:** **v0.8.6** (2026‑12‑01) — `arah -update` self-update with backup +
-> atomic replace, clean version line, and no-downgrade/“already up to date” handling;
-> `arah -version`. Includes header forwarding, DOM‑XSS, `surface.json`, payload ladder.
+> **Status:** **v0.11.0** (2026‑12‑02) — compact release: soft‑404 baseline
+> (`-soft404`), JS→checks/reflection handoff, and CI output (`-min-severity`,
+> `-fail-on`, `-sarif`). Includes JS surface/source maps, DOM‑XSS, `surface.json`,
+> payload ladder, header forwarding and `-update`.
 
 ## Author & canonical repository
 
