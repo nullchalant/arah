@@ -1,7 +1,7 @@
 # ARAH — Developer STATE & Function Map
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
-Version: **v0.10.0** · Last updated: **2026-12-02**
+Version: **v0.11.0** · Last updated: **2026-12-02**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know
 > exactly *where* to add a function. **Update this file whenever you add/move a function.**
@@ -48,6 +48,8 @@ Version: **v0.10.0** · Last updated: **2026-12-02**
   execution, no credential replay. `-js` (default true with `-authorized`).
   Runs before ACTIVE CHECKS/reflection: templated endpoints (→ `1`) join the probe
   list and harvest URLs; JS parameter names extend discovery when enabled.
+- Compact release (v0.11): soft-404 baseline (`-soft404`), JS→checks/reflection
+  handoff, and CI output (`-min-severity`, `-fail-on`, `-sarif` → `report.sarif`).
 - Self-update (v0.8.4): `arah -update` builds `@latest` with the local Go toolchain,
   sanity-checks the new binary, backs up the current one and atomically replaces it.
   `-version` prints the build; no auto-update.
@@ -111,7 +113,8 @@ Version: **v0.10.0** · Last updated: **2026-12-02**
 - `wafFromTech(techs []model.TechResult) []string` — cdn/waf/lb names.
 - `uaLooksMalformed(ua string) bool` — catches `-ua=true`-style mistakes (warning only).
 - `dedupeFindings(fs []model.Finding) ([]model.Finding, int)` — URL+title de-dup, keeps the more severe.
-- `maskProxy(p string) string`, `sanitizeHost(h string) string`.
+- `maskProxy(p string) string`, `sanitizeHost(h string) string`, `severityRank(s string) int`
+  (`-min-severity` / `-fail-on`; 0 = unknown/off).
 - consts: `version, name, expanded, author, defaultUA`.
 
 ### `internal/model`
@@ -294,7 +297,10 @@ Version: **v0.10.0** · Last updated: **2026-12-02**
 ### `internal/report`
 - `Write(outdir string, rep model.Report) (mdPath, jsonPath string, err error)` — also writes
   `surface.json` when `rep.Surface` is non-empty; `buildMD` renders the `JSSurface` section
-  (bundles, endpoints, flags, redacted candidates) when `rep.JSSurface` is set.
+  (bundles, endpoints, flags, params, redacted candidates) when `rep.JSSurface` is set.
+- `WriteSARIF(outdir, rep, toolVersion) (path, err)` — SARIF 2.1.0 (`report.sarif`), one rule
+  per finding ID, result level error/warning/note (`sarifLevel`), artifact URI = finding URL
+  (target fallback). Tests: `sarif_test.go`.
 - `buildMD(rep) string` · `sanitize(s) string`.
 
 ---
@@ -452,14 +458,14 @@ grep -rn 'type .*struct' internal
 
 ---
 
-## 7. Current flags (v0.10.0)
+## 7. Current flags (v0.11.0)
 
 `-u` `-authorized` `-rate` `-severity` `-nuclei` `-o` `-ua` `-ua-file` `-ua-random` `-wordlist`
 `-max-probes` `-soft404` `-surface` `-xss` `-gf` `-domxss` `-domxss-deep` `-domxss-scripts`
 `-js` `-js-scripts` `-js-maps` `-js-max-mb` `-js-extract` `-urls`
 `-param-words` `-gau` `-crawl-pages` `-max-params` `-payloads` `-payload-file` `-max-payloads`
 `-proxy` `-timeout` `-retries` `-header` `-cookie` `-insecure` `-threads` `-silent` `-json`
-`-no-color` `-version` `-update`
+`-min-severity` `-fail-on` `-sarif` `-no-color` `-version` `-update`
 
 ---
 
@@ -483,6 +489,7 @@ grep -rn 'type .*struct' internal
 
 | Date | Ver | Change |
 |------|-----|--------|
+| 2026-12-02 | 0.11.0 | Compact release: soft-404 baseline (`-soft404`, `checks.Stats`, `soft404.matches`); JS→checks/reflection handoff (`jsmap.ProbePaths/ProbeURLs`, `JSSurface.Params`, phase reorder); CI output (`-min-severity`, `-fail-on` exit 2, `-sarif` → `internal/report/sarif.go`); tests + docs. |
 | 2026-12-02 | 0.10.0 | JS surface (`internal/jsmap`, `-js`, `-js-scripts`, `-js-maps`, `-js-max-mb`, `-js-extract`): bundle enumeration → source-map detection/parse → first-party `sourcesContent` extraction (`js-src/`) → endpoints/routes/flags → redacted credential candidates (`jssurface.json`); Low CWE-538 + Medium CWE-798. `httpx.DoLimit/GetLimit` + `Response.Truncated` (32 MiB map cap, default 5 MiB elsewhere); tests; README/docs/STATE. |
 | 2026-12-01 | 0.9.0 | GF patterns (`internal/gf`, `-gf`, `-gf list`, `SurfaceEntry.GF`, harvest filter); deep DOM mining (`-domxss-deep`, `-domxss-scripts`, expanded sources/sinks, `analyzeHandlers`, `stripNavLiterals`); lab-derived ladder (comment/RCDATA inert breakout, entity/double-encode/case/space bypass families, `runLadder`/`survives`/`fingerprint`); tests; README/docs. |
 | 2026-12-01 | 0.8.6 | `updateAction` (replace/current/older): no same-version replace, no downgrade; README proxy-lag note; tests. |

@@ -238,12 +238,15 @@ gau target.example | ./arah -u https://target.example --authorized -xss -urls -
 | `-threads` | `0` | nuclei concurrency (`-c`) |
 | `-silent` | `false` | Suppress banner + summary (still writes report) |
 | `-json` | `false` | Print the report JSON to stdout (progress moves to stderr) |
+| `-min-severity` | `info` | Minimum severity written to `report.md` / `report.json` / SARIF (`info`…`critical`) |
+| `-fail-on` | — | Exit code 2 when any finding is at/above this severity (CI gate) |
+| `-sarif` | `false` | Write `report.sarif` (SARIF 2.1.0) |
 | `-no-color` | `false` | Disable ANSI colours in the live UI (also honours `NO_COLOR`) |
 | `-version` | `false` | Print the version and exit |
 | `-update` | `false` | Self-update to the latest module (`go install` + atomic replace) |
 
 Output: `report.md`, `report.json`, `evidence/<finding>.txt`, plus `jssurface.json`
-and `js-src/` when the JS pass runs.
+and `js-src/` when the JS pass runs, and `report.sarif` with `-sarif`.
 
 ### Custom wordlists & User-Agent lists
 
@@ -495,6 +498,22 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
   as findings — ARAH backs off, honours `Retry-After`, and flags results as possibly masked.
 
 ---
+
+### v0.11.0 (compact release: soft-404, JS handoff, CI output)
+
+- **Soft-404 baseline** (`-soft404`, default on): one random-path GET per run; a
+  probe that matches the catch-all (same status + identical normalized body, or a
+  near-identical length with the same content-type class for 200s) is never
+  validated. Counters land in the report note.
+- **JS handoff**: `JS SURFACE` now runs before the probe/reflection passes. Templated
+  endpoints (`{id}`, `${id}`, `:id` → `1`) join the ACTIVE CHECKS probe list and the
+  reflection harvest; parameter names (`?x=`, `.get('x')`, `params:{…}`) extend
+  discovery when it is enabled. `Params` is exported in `jssurface.json`/`report.md`.
+- **CI output**: `-min-severity` trims the report/SARIF, `-fail-on` exits 2 when a
+  finding at/above the threshold exists, `-sarif` writes SARIF 2.1.0
+  (`report.sarif`) with one rule per finding ID and error/warning/note levels.
+- Tests: soft-404 matching + wildcard httptest, JS param extraction and probe-path
+  normalization, SARIF envelope/rules/levels.
 
 ### v0.10.0 (JS surface + source maps)
 

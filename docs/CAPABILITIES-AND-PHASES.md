@@ -1,4 +1,4 @@
-# ARAH Capabilities & Phase Alignment — v0.10.0
+# ARAH Capabilities & Phase Alignment — v0.11.0
 
 This is the map of **what each phase does**, **what it is allowed to do**, and
 **where the boundaries are**. Use it before adding a feature: a phase that answers
@@ -138,6 +138,8 @@ header always matches the phases that actually run.
 - `report.md`, `report.json`, `evidence/<id>.txt`.
 - `surface.json` when the reflection map is non-empty; `jssurface.json` and `js-src/`
   when the JS pass runs.
+- `report.sarif` (2.1.0) with `-sarif`; `-min-severity` filters the report/SARIF;
+  `-fail-on` sets exit code 2 without aborting the report.
 - Severity-sorted findings; dedupe is URL+title (keeps the more severe).
 
 ---
@@ -177,7 +179,7 @@ header always matches the phases that actually run.
 
 ---
 
-## 6. Audit — aligned vs. tensions (v0.10.0)
+## 6. Audit — aligned vs. tensions (v0.11.0)
 
 **Aligned:**
 
@@ -247,6 +249,10 @@ arah -u https://target --authorized -js
 
 # JS surface with a tight budget (no source extraction)
 arah -u https://target --authorized -js -js-scripts 10 -js-maps 2 -js-extract=false
+
+# CI: report from medium up, fail on high, machine-readable SARIF
+arah -u https://target --authorized -min-severity medium -fail-on high -sarif
+# → report.md / report.json / report.sarif; exit 2 when a high+ finding exists
 ```
 
 ---

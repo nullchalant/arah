@@ -43,7 +43,7 @@ import (
 )
 
 const (
-	version   = "0.10.0"
+	version   = "0.11.0"
 	name      = "ARAH"
 	expanded  = "Adaptive Recon & Assessment Harness"
 	author    = "nullchalant"
@@ -70,6 +70,9 @@ func main() {
 		threads    = flag.Int("threads", 0, "nuclei concurrency (-c); 0 = nuclei default")
 		silent     = flag.Bool("silent", false, "suppress banner + summary (still writes report)")
 		jsonOut    = flag.Bool("json", false, "print the report JSON to stdout")
+		minSev     = flag.String("min-severity", "info", "minimum severity written to the report (info|low|medium|high|critical)")
+		failOn     = flag.String("fail-on", "", "exit code 2 when a finding at/above this severity exists (info|low|medium|high|critical)")
+		sarifOut   = flag.Bool("sarif", false, "write report.sarif (SARIF 2.1.0)")
 		noColor    = flag.Bool("no-color", false, "disable ANSI colours in the live UI")
 		maxProbes  = flag.Int("max-probes", 120, "hard cap on probe paths per run (10-1000)")
 		soft404    = flag.Bool("soft404", true, "suppress wildcard/catch-all probe responses using a random-path baseline")
@@ -170,6 +173,21 @@ func main() {
 		Out:      out,
 	})
 	defer prog.Finish()
+
+	// CI reporting controls: severity filter, failure threshold, SARIF output.
+	minRank := severityRank(*minSev)
+	if minRank == 0 {
+		prog.Warn("min-severity: unknown %q (use info|low|medium|high|critical) — defaulting to info", *minSev)
+		minRank = 1
+		*minSev = "info"
+	}
+	failRank := 0
+	if strings.TrimSpace(*failOn) != "" {
+		failRank = severityRank(*failOn)
+		if failRank == 0 {
+			prog.Warn("fail-on: unknown %q (use info|low|medium|high|critical) — disabled", *failOn)
+		}
+	}
 
 	// Resolve User-Agent: -ua > -ua-file > -ua-random > built-in default.
 	ua := *uaFlag
@@ -685,6 +703,35 @@ func main() {
 		prog.Info("dedupe: removed %d duplicate finding(s)", dupes)
 	}
 
+	// -fail-on is decided on the full (deduped) set, before the report filter.
+	failExit := false
+	if failRank > 0 {
+		for _, f := range findings {
+			if f.Severity.Rank() >= failRank {
+				failExit = true
+				break
+			}
+		}
+	}
+	// -min-severity trims the report (and SARIF) only.
+	if minRank > 1 {
+		hidden := 0
+		kept := findings[:0]
+		for _, f := range findings {
+			if f.Severity.Rank() >= minRank {
+				kept = append(kept, f)
+			} else {
+				hidden++
+			}
+		}
+		findings = kept
+		if hidden > 0 {
+			notes = append(notes, fmt.Sprintf("min-severity: %d finding(s) below %s hidden from the report.",
+				hidden, strings.ToLower(*minSev)))
+			prog.Info("min-severity %s: hid %d finding(s)", strings.ToLower(*minSev), hidden)
+		}
+	}
+
 	sort.SliceStable(findings, func(i, j int) bool {
 		return findings[i].Severity.Rank() > findings[j].Severity.Rank()
 	})
@@ -714,6 +761,13 @@ func main() {
 	if len(surfaceStats.Map) > 0 {
 		prog.OK("surface map: %d parameter(s) → %s/surface.json", len(surfaceStats.Map), *outdir)
 	}
+	if *sarifOut {
+		if sp, serr := report.WriteSARIF(*outdir, rep, version); serr != nil {
+			prog.Warn("sarif: %v", serr)
+		} else {
+			prog.OK("wrote SARIF → %s", sp)
+		}
+	}
 
 	prog.Finish()
 
@@ -725,6 +779,9 @@ func main() {
 		// no stdout
 	default:
 		prog.Summary(rep, mdPath, jsonPath)
+	}
+	if failExit {
+		os.Exit(2)
 	}
 }
 
@@ -1010,6 +1067,23 @@ func headerValue(h map[string]string, key string) string {
 		}
 	}
 	return ""
+}
+
+// severityRank maps a severity word to the model's rank; 0 = unknown/off.
+func severityRank(s string) int {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "critical":
+		return model.SevCritical.Rank()
+	case "high":
+		return model.SevHigh.Rank()
+	case "medium":
+		return model.SevMedium.Rank()
+	case "low":
+		return model.SevLow.Rank()
+	case "info", "informational":
+		return model.SevInfo.Rank()
+	}
+	return 0
 }
 
 func sanitizeHost(h string) string {
