@@ -32,6 +32,7 @@ import (
 	"github.com/nullchalant/arah/internal/domxss"
 	"github.com/nullchalant/arah/internal/gf"
 	"github.com/nullchalant/arah/internal/httpx"
+	"github.com/nullchalant/arah/internal/jsmap"
 	"github.com/nullchalant/arah/internal/model"
 	"github.com/nullchalant/arah/internal/nuclei"
 	"github.com/nullchalant/arah/internal/recon"
@@ -42,7 +43,7 @@ import (
 )
 
 const (
-	version   = "0.9.0"
+	version   = "0.10.0"
 	name      = "ARAH"
 	expanded  = "Adaptive Recon & Assessment Harness"
 	author    = "nullchalant"
@@ -81,6 +82,11 @@ func main() {
 		domxssFlag = flag.Bool("domxss", true, "static DOM-XSS check: URL sources → HTML sinks in JS (needs -authorized)")
 		domDeep    = flag.Bool("domxss-deep", false, "deep DOM mining: minified app bundles + inline event handlers (needs -authorized)")
 		domScripts = flag.Int("domxss-scripts", 10, "max external scripts analysed by the DOM pass (1-100)")
+		jsFlag     = flag.Bool("js", true, "JS surface pass: bundles, public source maps, endpoints, credential candidates (needs -authorized)")
+		jsScripts  = flag.Int("js-scripts", 20, "max same-host JS bundles analysed by the JS pass (1-100)")
+		jsMaps     = flag.Int("js-maps", 5, "max source maps downloaded by the JS pass (1-20)")
+		jsMaxMB    = flag.Int("js-max-mb", 32, "per-map download cap in MiB (1-128)")
+		jsExtract  = flag.Bool("js-extract", true, "extract source-map sourcesContent to <out>/js-src/")
 		gfFlag     = flag.String("gf", "", "GF-style pattern filter for reflection endpoints: comma list or 'list'")
 		showVer    = flag.Bool("version", false, "print version and exit")
 		doUpdate   = flag.Bool("update", false, "self-update via go install github.com/nullchalant/arah@latest")
@@ -145,6 +151,9 @@ func main() {
 	if err != nil {
 		fmt.Println("bad target:", err)
 		os.Exit(2)
+	}
+	if *outdir == "" {
+		*outdir = "arah-out/" + sanitizeHost(host)
 	}
 
 	// Live UI: keep stdout pure JSON by rendering progress on stderr.
@@ -324,6 +333,24 @@ func main() {
 	if *domScripts > 100 {
 		*domScripts = 100
 	}
+	if *jsScripts < 1 {
+		*jsScripts = 1
+	}
+	if *jsScripts > 100 {
+		*jsScripts = 100
+	}
+	if *jsMaps < 1 {
+		*jsMaps = 1
+	}
+	if *jsMaps > 20 {
+		*jsMaps = 20
+	}
+	if *jsMaxMB < 1 {
+		*jsMaxMB = 1
+	}
+	if *jsMaxMB > 128 {
+		*jsMaxMB = 128
+	}
 
 	// A path/query in -u is a seed endpoint for the reflection pass.
 	if seed != "" {
@@ -357,6 +384,7 @@ func main() {
 	// + DOM surface, + nuclei).
 	surfaceOn := *authorized && (*surface || *xssMode)
 	domOn := *authorized && *domxssFlag
+	jsOn := *authorized && *jsFlag
 	phases := 3
 	if *authorized {
 		phases++
@@ -365,6 +393,9 @@ func main() {
 		phases++
 	}
 	if domOn {
+		phases++
+	}
+	if jsOn {
 		phases++
 	}
 	nucleiOn := *useNuclei && nuclei.Available()
@@ -393,6 +424,9 @@ func main() {
 	}
 	if *xssMode && !*authorized {
 		prog.Warn("-xss needs -authorized; the reflection pass stays off")
+	}
+	if *jsFlag && !*authorized {
+		prog.Warn("-js needs -authorized; the JS surface pass stays off")
 	}
 	if xssOn {
 		prog.Info("xss mode: param discovery on discovered paths · %d imported URL(s)", len(feedURLs))
@@ -490,6 +524,25 @@ func main() {
 		domFindings = len(df)
 	}
 
+	jsStats := jsmap.Stats{}
+	var jsSurface *model.JSSurface
+	if jsOn {
+		jf, js, surf := jsmap.Run(client, jsmap.Input{
+			Base:        base,
+			RootBody:    info.Body,
+			Seed:        seed,
+			MaxScripts:  *jsScripts,
+			MaxMaps:     *jsMaps,
+			MaxMapBytes: int64(*jsMaxMB) << 20,
+			OutDir:      *outdir,
+			Extract:     *jsExtract,
+			UI:          prog,
+		})
+		findings = append(findings, jf...)
+		jsStats = js
+		jsSurface = surf
+	}
+
 	var notes []string
 	notes = append(notes, info.Notes...)
 	if surfaceOn {
@@ -509,6 +562,22 @@ func main() {
 			domStats.Pages, domStats.Scripts, domFindings)
 		if *domDeep {
 			note += " Deep DOM mining was enabled (minified bundles + inline handlers)."
+		}
+		notes = append(notes, note)
+	}
+	if jsOn {
+		note := fmt.Sprintf(
+			"js surface: %d bundle(s), %d source map(s), %d source file(s) (%d first-party), %d endpoint(s), %d route(s), %d flag(s).",
+			jsStats.Bundles, jsStats.Maps, jsStats.Sources, jsStats.FirstParty,
+			jsStats.Endpoints, jsStats.Routes, jsStats.Flags)
+		if jsStats.Secrets > 0 {
+			note += fmt.Sprintf(" %d redacted credential candidate(s) — not validated.", jsStats.Secrets)
+		}
+		if jsSurface != nil && jsSurface.SourcesDir != "" {
+			note += " Extracted sources: " + jsSurface.SourcesDir + "."
+		}
+		if jsSurface != nil && jsSurface.SkippedHosts > 0 {
+			note += fmt.Sprintf(" %d third-party/out-of-scope script(s) skipped.", jsSurface.SkippedHosts)
 		}
 		notes = append(notes, note)
 	}
@@ -567,10 +636,6 @@ func main() {
 		prog.Info("dedupe: removed %d duplicate finding(s)", dupes)
 	}
 
-	if *outdir == "" {
-		*outdir = "arah-out/" + sanitizeHost(host)
-	}
-
 	sort.SliceStable(findings, func(i, j int) bool {
 		return findings[i].Severity.Rank() > findings[j].Severity.Rank()
 	})
@@ -582,7 +647,7 @@ func main() {
 		Status: info.Status, Title: info.Title, Server: info.Server, PoweredBy: info.PoweredBy,
 		TLS: info.TLS, Tech: info.Tech,
 		Routes: info.Routes, Robots: info.Robots, Sitemap: info.Sitemap,
-		Findings: findings, Surface: surfaceStats.Map, Notes: notes,
+		Findings: findings, Surface: surfaceStats.Map, JSSurface: jsSurface, Notes: notes,
 		WAF: wafFromTech(info.Tech),
 	}
 

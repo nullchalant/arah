@@ -122,12 +122,15 @@ func New(o Options) (*Client, error) {
 
 // Response is a captured HTTP response.
 type Response struct {
-	Status   int
-	Header   http.Header
-	Body     []byte
-	URL      string
-	Duration time.Duration
+	Status    int
+	Header    http.Header
+	Body      []byte
+	URL       string
+	Duration  time.Duration
+	Truncated bool // body hit the caller's size cap
 }
+
+const defaultBodyLimit int64 = 5 << 20
 
 // InScope reports whether rawurl's host equals the pinned scope host.
 func (c *Client) InScope(rawurl string) bool {
@@ -216,8 +219,23 @@ func (c *Client) Get(rawurl string) (*Response, error) {
 	return c.Do("GET", rawurl, nil)
 }
 
+// GetLimit is DoLimit("GET", ...).
+func (c *Client) GetLimit(rawurl string, limit int64) (*Response, error) {
+	return c.DoLimit("GET", rawurl, nil, limit)
+}
+
 // Do performs a request with retries. All requests must stay in scope.
 func (c *Client) Do(method, rawurl string, headers map[string]string) (*Response, error) {
+	return c.DoLimit(method, rawurl, headers, defaultBodyLimit)
+}
+
+// DoLimit is Do with a caller-supplied body cap in bytes (zero keeps the
+// default 5 MiB). The cap protects memory when fetching artifacts such as
+// source maps; Response.Truncated reports whether the cap was reached.
+func (c *Client) DoLimit(method, rawurl string, headers map[string]string, limit int64) (*Response, error) {
+	if limit <= 0 {
+		limit = defaultBodyLimit
+	}
 	if !c.InScope(rawurl) {
 		return nil, errors.New("out of scope: " + rawurl)
 	}
@@ -252,7 +270,7 @@ func (c *Client) Do(method, rawurl string, headers map[string]string) (*Response
 			lastErr = err
 			continue
 		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
 		resp.Body.Close()
 		// WAF/rate-limit politeness: widen the gap and honour Retry-After.
 		if resp.StatusCode == 429 || resp.StatusCode == 503 ||
@@ -260,11 +278,12 @@ func (c *Client) Do(method, rawurl string, headers map[string]string) (*Response
 			c.backoff(resp.Header.Get("Retry-After"))
 		}
 		return &Response{
-			Status:   resp.StatusCode,
-			Header:   resp.Header,
-			Body:     b,
-			URL:      resp.Request.URL.String(),
-			Duration: time.Since(start),
+			Status:    resp.StatusCode,
+			Header:    resp.Header,
+			Body:      b,
+			URL:       resp.Request.URL.String(),
+			Duration:  time.Since(start),
+			Truncated: int64(len(b)) >= limit,
 		}, nil
 	}
 	return nil, lastErr

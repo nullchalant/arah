@@ -56,6 +56,8 @@ Most tooling is built for *breadth* (scan a thousand hosts). ARAH is built for *
   parameter guessing so unlinked endpoints like `/blog?q=` are still tested.
 - **DOM‑XSS awareness**: static source→sink analysis of inline and same‑host scripts —
   catches client‑side XSS that server‑side reflection can never see.
+- **JS surface**: same‑host bundles → public source maps → extracted sources, API paths,
+  client routes, feature flags, and redacted credential candidates (`-js`).
 - Zero dependencies: `go build` → one static binary.
 
 ---
@@ -185,6 +187,11 @@ gau target.example | ./arah -u https://target.example --authorized -xss -urls -
 # deep DOM mining: minified app bundles + inline event handlers
 ./arah -u https://target.example --authorized -xss -domxss-deep -domxss-scripts 25
 
+# JS surface: bundles, public source maps, endpoints/flags, credential candidates
+./arah -u https://target.example --authorized -js
+# cap the work / skip extraction
+./arah -u https://target.example --authorized -js -js-scripts 30 -js-maps 3 -js-extract=false
+
 # tweak
 ./arah -u https://target.example --authorized -rate 2 -severity medium,high,critical -o out/
 ```
@@ -213,6 +220,11 @@ gau target.example | ./arah -u https://target.example --authorized -xss -urls -
 | `-domxss` | `true` | Static DOM‑XSS source→sink check in inline/external JS (needs `-authorized`) |
 | `-domxss-deep` | `false` | Deep DOM mining: minified app bundles + inline event handlers (needs `-authorized`) |
 | `-domxss-scripts` | `10` | Max external scripts analysed by the DOM pass (1–100) |
+| `-js` | `true` | JS surface pass: same-host bundles, public source maps, endpoints/flags, credential candidates (needs `-authorized`) |
+| `-js-scripts` | `20` | Max JS bundles analysed by the JS pass (1–100) |
+| `-js-maps` | `5` | Max source maps downloaded by the JS pass (1–20) |
+| `-js-max-mb` | `32` | Per-map download cap in MiB (1–128) |
+| `-js-extract` | `true` | Extract `sourcesContent` to `<out>/js-src/` |
 | `-payloads` | `off` | Opt‑in context payload ladder: `off`, `basic`, `advanced` (needs `-authorized`) |
 | `-payload-file` | — | Custom XSS payloads, one per line (`{{TOKEN}}` substituted; repeatable) |
 | `-max-payloads` | `6` | Max payloads per confirmed reflection context (1–50) |
@@ -229,7 +241,8 @@ gau target.example | ./arah -u https://target.example --authorized -xss -urls -
 | `-version` | `false` | Print the version and exit |
 | `-update` | `false` | Self-update to the latest module (`go install` + atomic replace) |
 
-Output: `report.md`, `report.json`, and `evidence/<finding>.txt`.
+Output: `report.md`, `report.json`, `evidence/<finding>.txt`, plus `jssurface.json`
+and `js-src/` when the JS pass runs.
 
 ### Custom wordlists & User-Agent lists
 
@@ -349,6 +362,28 @@ flags URL sources (`location.search`, `location.hash`, `location.toString`,
   It is still static analysis — confirm execution in a browser.
 - Disable with `-domxss=false`.
 
+#### JS surface: bundles, source maps, endpoints (v0.10+)
+
+The `JS SURFACE` phase (`-js`, default true with `-authorized`) enumerates same‑host
+`<script src>` bundles from the root and seed pages, then for each bundle:
+
+- detects a source map from `//# sourceMappingURL=…`, the `SourceMap` response header,
+  or the `.js.map` convention;
+- downloads it within a per‑map cap (`-js-max-mb`, default 32) and a bounded budget
+  (`-js-maps`, default 5);
+- parses the v3 map and writes first‑party `sourcesContent` into
+  `<out>/js-src/<bundle>/` (`-js-extract`, default true);
+- maps API paths (`/api/…`, `/graphql`, `/v1/…`), client `path:"…"` routes and
+  `features["…"]` flags;
+- scans for narrow credential candidates (AWS access key, private key, GitHub/Slack/
+  Stripe tokens, Google API key, SAS `sig=`, Bot Framework Direct Line secret) and
+  records them **redacted** in `jssurface.json`.
+
+Findings: **Low `Public source map exposes application source (CWE-538)`**, and — only
+when a strong pattern matches — **Medium `Hardcoded credential candidate (CWE-798)`**.
+Candidates are never validated or replayed; third‑party scripts and out‑of‑scope maps
+are skipped. Like the DOM pass, this is static: the JavaScript is never executed.
+
 Full method: [`docs/METHODOLOGY-SURFACE-REFLECTION.md`](docs/METHODOLOGY-SURFACE-REFLECTION.md).
 Capability inventory and phase-alignment audit:
 [`docs/CAPABILITIES-AND-PHASES.md`](docs/CAPABILITIES-AND-PHASES.md).
@@ -455,6 +490,22 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
   as findings — ARAH backs off, honours `Retry-After`, and flags results as possibly masked.
 
 ---
+
+### v0.10.0 (JS surface + source maps)
+
+- **`internal/jsmap`**: new `JS SURFACE` phase. Same-host bundles → source-map
+  detection (`sourceMappingURL`, `SourceMap` header, `.js.map`) → v3 map parsing →
+  first-party `sourcesContent` extraction (`<out>/js-src/`), API/route/feature-flag
+  mapping, and redacted credential candidates (`jssurface.json`).
+- **Findings**: Low *Public source map exposes application source (CWE-538)* and,
+  only for strong patterns, Medium *Hardcoded credential candidate (CWE-798)*.
+- **Guardrails**: `-js-scripts`, `-js-maps`, `-js-max-mb`, `-js-extract`; GET-only,
+  scope-locked, no JavaScript execution, no credential replay; third-party and
+  out-of-scope maps skipped.
+- **`httpx`**: `DoLimit`/`GetLimit` with a per-request body cap and `Truncated` flag
+  (keeps default 5 MiB for normal requests).
+- Tests: map detection/parsing, extraction path safety, secret redaction, end-to-end
+  httptest run.
 
 ### v0.9.0 (GF patterns + DOM mining + bypass ladder)
 

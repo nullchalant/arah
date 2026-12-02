@@ -84,6 +84,39 @@ type SurfaceEntry struct {
 	Severity    Severity `json:"severity,omitempty"`
 }
 
+// JSBundle is one client-side bundle analysed by the JS surface pass.
+type JSBundle struct {
+	URL          string `json:"url"`
+	Status       int    `json:"status"`
+	Size         int    `json:"size,omitempty"`
+	MapURL       string `json:"map_url,omitempty"`
+	MapStatus    int    `json:"map_status,omitempty"`
+	MapSize      int64  `json:"map_size,omitempty"`
+	Sources      int    `json:"sources,omitempty"`
+	FirstParty   int    `json:"first_party,omitempty"`
+	ExtractedDir string `json:"extracted_dir,omitempty"`
+	Note         string `json:"note,omitempty"`
+}
+
+// JSSecretHint is a redacted credential candidate found in client-side code.
+type JSSecretHint struct {
+	Kind     string `json:"kind"`
+	File     string `json:"file"`
+	Line     int    `json:"line,omitempty"`
+	Redacted string `json:"redacted"`
+}
+
+// JSSurface is the machine-readable result of the JS surface pass.
+type JSSurface struct {
+	Bundles      []JSBundle     `json:"bundles,omitempty"`
+	Endpoints    []string       `json:"endpoints,omitempty"`
+	Routes       []string       `json:"routes,omitempty"`
+	Flags        []string       `json:"flags,omitempty"`
+	SecretHints  []JSSecretHint `json:"secret_hints,omitempty"`
+	SourcesDir   string         `json:"sources_dir,omitempty"`
+	SkippedHosts int            `json:"skipped_out_of_scope,omitempty"`
+}
+
 // Report is the full result of one ARAH run.
 type Report struct {
 	Tool       string         `json:"tool"`
@@ -103,5 +136,6 @@ type Report struct {
 	Sitemap    []string       `json:"sitemap,omitempty"`
 	Findings   []Finding      `json:"findings"`
 	Surface    []SurfaceEntry `json:"surface,omitempty"`
+	JSSurface  *JSSurface     `json:"js_surface,omitempty"`
 	Notes      []string       `json:"notes,omitempty"`
 }

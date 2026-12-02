@@ -1,7 +1,7 @@
 # ARAH — Developer STATE & Function Map
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
-Version: **v0.9.0** · Last updated: **2026-12-01**
+Version: **v0.10.0** · Last updated: **2026-12-02**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know
 > exactly *where* to add a function. **Update this file whenever you add/move a function.**
@@ -14,7 +14,7 @@ Version: **v0.9.0** · Last updated: **2026-12-01**
 - Pure Go stdlib (no deps). Single binary. `go build` → `arah`.
 - Canonical module path `github.com/nullchalant/arah`; every `.go` file carries a
   copyright + `SPDX-License-Identifier: MIT` header; banner/report include author + repo URL.
-- Pipeline: `main → httpx → recon → tech → checks → nuclei(optional) → report`, with a live
+- Pipeline: `main → httpx → recon → tech → checks → reflect → domxss → jsmap → nuclei(optional) → report`, with a live
   `internal/ui` renderer fed by every stage (phases, bar, streamed hits).
 - Guardrails: scope‑locked single host, global rate limit, GET‑only, retries, optional proxy, UA randomizer.
 - WAF-aware (v0.4): vendor fingerprint + challenge/block detection, polite auto-backoff (`Retry-After`),
@@ -41,6 +41,11 @@ Version: **v0.9.0** · Last updated: **2026-12-01**
   `-domxss-deep` (minified bundles, `-domxss-scripts`); inert comment/RCDATA
   breakout; advanced entity / double-URL-encode / case / space-paren payload
   families; decode-aware survival matching; filter fingerprint in the surface map.
+- JS surface (v0.10, `internal/jsmap`): same-host bundles → public source maps →
+  first-party `sourcesContent` extracted to `<out>/js-src/`, API/route/feature-flag
+  mapping, redacted credential candidates (`jssurface.json`). Low source-map
+  disclosure (CWE-538) + Medium strong-secret candidate (CWE-798); GET-only, no JS
+  execution, no credential replay. `-js` (default true with `-authorized`).
 - Self-update (v0.8.4): `arah -update` builds `@latest` with the local Go toolchain,
   sanity-checks the new binary, backs up the current one and atomically replaces it.
   `-version` prints the build; no auto-update.
@@ -71,6 +76,7 @@ Version: **v0.9.0** · Last updated: **2026-12-01**
 | `internal/checks/checks.go` | Own detection checks → Findings + repro | new vulnerability check |
 | `internal/reflect/reflect.go` | Surface Reflection Method: harvest params, canary, classify, prove redirect/XSS | new reflection check / canary rule |
 | `internal/domxss/domxss.go` | Static DOM-XSS: URL source → HTML sink in inline/external JS | new DOM source/sink rule |
+| `internal/jsmap/jsmap.go` | JS surface: bundles, source maps, source extraction, endpoints/flags, redacted secrets | new JS rule / artifact field |
 | `internal/nuclei/nuclei.go` | Hybrid: run real nuclei, stream JSONL findings + stats | nuclei flags / tag mapping / stats parsing |
 | `internal/waf/waf.go` | WAF vendor fingerprint + block/challenge detection | new vendor or block-page marker |
 | `internal/report/report.go` | `report.md`, `report.json`, `evidence/` | output format |
@@ -226,6 +232,20 @@ Version: **v0.9.0** · Last updated: **2026-12-01**
 - Tests: `domxss_test.go` (inline flow, external script, no sink, navigation assignment,
   no-flow-far-apart, vendor/minified skip, hash repro, deep minified mining, inline handler).
 
+### `internal/jsmap`
+- `type Input{Base,RootBody,Seed,MaxScripts,MaxMaps,MaxMapBytes,OutDir,Extract,UI}` ·
+  `type Stats{Bundles,Maps,Sources,FirstParty,Endpoints,Routes,Flags,Secrets,Skipped}`.
+- `Run(c *httpx.Client, in Input) ([]model.Finding, Stats, *model.JSSurface)` — phase
+  `JS SURFACE`; root + seed `<script src>` → same-host bundles → map detection
+  (`sourceMappingURL` comment, `SourceMap` header, `.js.map`) → v3 parse → extraction.
+- `collectScripts` (same-host filter, third-party skipped), `detectMapURL`, `parseMap`,
+  `analyzeText` (endpoints/routes/`features["…"]`), `scanText`/`scanSecrets`
+  (narrow patterns, redacted), `mapFinding` (Low CWE-538), `secretFinding` (Medium
+  CWE-798 for strong patterns), `extractSources` (first-party, 500 files / 64 MiB cap),
+  `safeName` (traversal-safe), `redact`, `slug`, `masked` (WAF backoff).
+- Output: `<out>/jssurface.json`; sources under `<out>/js-src/<bundle>/`.
+- Tests: `jsmap_test.go` (map detection/parse, extraction safety, redaction, httptest E2E).
+
 ### `internal/nuclei`
 - `Options{Rate,Threads,Severity,Proxy,RandomAgent,UA,Cookie,Headers}` — `Headers` carries
   `-header` values (bug-bounty identification headers) into the subprocess.
@@ -262,7 +282,8 @@ Version: **v0.9.0** · Last updated: **2026-12-01**
 
 ### `internal/report`
 - `Write(outdir string, rep model.Report) (mdPath, jsonPath string, err error)` — also writes
-  `surface.json` when `rep.Surface` is non-empty.
+  `surface.json` when `rep.Surface` is non-empty; `buildMD` renders the `JSSurface` section
+  (bundles, endpoints, flags, redacted candidates) when `rep.JSSurface` is set.
 - `buildMD(rep) string` · `sanitize(s) string`.
 
 ---
@@ -292,6 +313,10 @@ main.main
   │     ├─ Phase DOM SURFACE → inline + same-host JS source→sink (vendor/minified skipped,
   │     │   flow gate) → Medium "potential" finding + browser repro; no payload sent
   │     └─ Stats{Pages,Scripts} → report note
+  ├─ [if -authorized && -js] jsmap.Run(client, Input{RootBody,Seed,MaxScripts,MaxMaps,OutDir})
+  │     ├─ Phase JS SURFACE → bundles → sourceMappingURL/SourceMap/.map → parse → extract
+  │     │   first-party sources (js-src/) → endpoints/routes/flags → redacted secrets
+  │     └─ Low CWE-538 + Medium CWE-798 (strong only) → jssurface.json + report note
   ├─ [if nuclei present] nuclei.Run(base, tech, opts, ui)
   │     └─ Phase NUCLEI → stream JSONL (ui.Hit) + stats JSON (ui.Bar)
   ├─ dedupeFindings (URL+title) · WAF caveat + throttle notes
@@ -414,10 +439,11 @@ grep -rn 'type .*struct' internal
 
 ---
 
-## 7. Current flags (v0.9.0)
+## 7. Current flags (v0.10.0)
 
 `-u` `-authorized` `-rate` `-severity` `-nuclei` `-o` `-ua` `-ua-file` `-ua-random` `-wordlist`
-`-max-probes` `-surface` `-xss` `-gf` `-domxss` `-domxss-deep` `-domxss-scripts` `-urls`
+`-max-probes` `-surface` `-xss` `-gf` `-domxss` `-domxss-deep` `-domxss-scripts`
+`-js` `-js-scripts` `-js-maps` `-js-max-mb` `-js-extract` `-urls`
 `-param-words` `-gau` `-crawl-pages` `-max-params` `-payloads` `-payload-file` `-max-payloads`
 `-proxy` `-timeout` `-retries` `-header` `-cookie` `-insecure` `-threads` `-silent` `-json`
 `-no-color` `-version` `-update`
@@ -444,6 +470,7 @@ grep -rn 'type .*struct' internal
 
 | Date | Ver | Change |
 |------|-----|--------|
+| 2026-12-02 | 0.10.0 | JS surface (`internal/jsmap`, `-js`, `-js-scripts`, `-js-maps`, `-js-max-mb`, `-js-extract`): bundle enumeration → source-map detection/parse → first-party `sourcesContent` extraction (`js-src/`) → endpoints/routes/flags → redacted credential candidates (`jssurface.json`); Low CWE-538 + Medium CWE-798. `httpx.DoLimit/GetLimit` + `Response.Truncated` (32 MiB map cap, default 5 MiB elsewhere); tests; README/docs/STATE. |
 | 2026-12-01 | 0.9.0 | GF patterns (`internal/gf`, `-gf`, `-gf list`, `SurfaceEntry.GF`, harvest filter); deep DOM mining (`-domxss-deep`, `-domxss-scripts`, expanded sources/sinks, `analyzeHandlers`, `stripNavLiterals`); lab-derived ladder (comment/RCDATA inert breakout, entity/double-encode/case/space bypass families, `runLadder`/`survives`/`fingerprint`); tests; README/docs. |
 | 2026-12-01 | 0.8.6 | `updateAction` (replace/current/older): no same-version replace, no downgrade; README proxy-lag note; tests. |
 | 2026-12-01 | 0.8.5 | `-update` output polish (clean `new: vX.Y.Z`) + README bootstrap note for pre-v0.8.4 builds. |

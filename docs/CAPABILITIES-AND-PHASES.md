@@ -1,4 +1,4 @@
-# ARAH Capabilities & Phase Alignment — v0.8.0
+# ARAH Capabilities & Phase Alignment — v0.10.0
 
 This is the map of **what each phase does**, **what it is allowed to do**, and
 **where the boundaries are**. Use it before adding a feature: a phase that answers
@@ -18,6 +18,8 @@ with a copy-paste reproduction.
 - authenticated POST/PUT/DELETE workflows (a cookie/header can be supplied, methods stay GET);
 - exploitation, C2, persistence, WAF bypass;
 - browser execution proof (DOM findings are static leads, not confirmed alerts);
+- executing downloaded JavaScript (the JS surface pass reads text only);
+- validating or replaying credentials found in client code;
 - DoS / rate abuse.
 
 ---
@@ -25,9 +27,9 @@ with a copy-paste reproduction.
 ## 2. Pipeline
 
 ```
-RECON → FINGERPRINT → [ACTIVE CHECKS] → [SURFACE REFLECTION] → [DOM SURFACE] → [NUCLEI] → REPORT
-          always        -authorized      -authorized            -authorized     optional   always
-                                      (-surface|-xss)          (-domxss)
+RECON → FINGERPRINT → [ACTIVE CHECKS] → [SURFACE REFLECTION] → [DOM SURFACE] → [JS SURFACE] → [NUCLEI] → REPORT
+          always        -authorized      -authorized            -authorized     -authorized    optional   always
+                                      (-surface|-xss)          (-domxss)       (-js)
 ```
 
 | Gate | Condition | Default |
@@ -35,6 +37,7 @@ RECON → FINGERPRINT → [ACTIVE CHECKS] → [SURFACE REFLECTION] → [DOM SURF
 | ACTIVE CHECKS | `-authorized` | off |
 | SURFACE REFLECTION | `-authorized` AND (`-surface` OR `-xss`) | `-surface=true` |
 | DOM SURFACE | `-authorized` AND `-domxss` | `-domxss=true` |
+| JS SURFACE | `-authorized` AND `-js` | `-js=true` |
 | NUCLEI | `-nuclei` AND binary on PATH | on |
 | REPORT | always | on |
 
@@ -97,6 +100,22 @@ header always matches the phases that actually run.
   required parameter extraction), vendor filtering, fixed navigation stripped.
 - Output: Medium “potential” finding + browser repro URL. **No payload sent.**
 
+### JS SURFACE (`internal/jsmap`, `-authorized` + `-js`)
+- Same-host `<script src>` bundles from the root and seed pages (≤ `-js-scripts`).
+- Source-map detection: `//# sourceMappingURL=…` comment, `SourceMap` header, or the
+  `.js.map` convention.
+- Map download within `-js-max-mb` and ≤ `-js-maps`; v3 parsing; first-party
+  `sourcesContent` extraction into `<out>/js-src/<bundle>/` (`-js-extract`).
+- Mapping: API paths (`/api`, `/graphql`, `/v1`, `/rest`, `/internal`), client
+  `path:"…"` routes, `features["…"]`/`flags["…"]` names.
+- Credential candidates (narrow patterns: AWS access key, private key, GitHub/Slack/
+  Stripe tokens, Google API key, SAS `sig=`, Bot Framework Direct Line secret),
+  stored **redacted** in `jssurface.json`.
+- Output: Low *Public source map exposes application source (CWE-538)*; Medium
+  *Hardcoded credential candidate (CWE-798)* only for strong patterns.
+- **No JavaScript execution, no credential validation or replay**; third-party scripts
+  and out-of-scope maps are skipped.
+
 ### GF SHAPING (`internal/gf`, always)
 - Every harvested endpoint is matched against GF-style rules (`xss`, `redirect`,
   `ssrf`, `ssti`, `sqli`, `lfi`, `rce`, `debug_logic`, `upload_fields`, `idor`,
@@ -110,7 +129,8 @@ header always matches the phases that actually run.
 
 ### REPORT (`internal/report`, always)
 - `report.md`, `report.json`, `evidence/<id>.txt`.
-- `surface.json` when the reflection map is non-empty.
+- `surface.json` when the reflection map is non-empty; `jssurface.json` and `js-src/`
+  when the JS pass runs.
 - Severity-sorted findings; dedupe is URL+title (keeps the more severe).
 
 ---
@@ -124,6 +144,7 @@ header always matches the phases that actually run.
 | ACTIVE CHECKS | recon data, `-wordlist` | exposure/misconfig findings | no (GET + OPTIONS) | no | content validator |
 | SURFACE REFLECTION | seed, URLs, routes, forms | redirect/XSS findings, map | no (GET only) | **opt-in only** | canary + inert proof |
 | DOM SURFACE | root/seed/routes, JS | potential DOM-XSS findings | no (GET only) | no | static flow |
+| JS SURFACE | root/seed HTML, bundles | source-map/secret findings, `jssurface.json`, extracted sources | no (GET only) | no | static parse |
 | NUCLEI | target, tech | template findings | template-dependent | template-dependent | template matcher |
 | REPORT | findings, map | artifacts | no | no | — |
 
@@ -149,7 +170,7 @@ header always matches the phases that actually run.
 
 ---
 
-## 6. Audit — aligned vs. tensions (v0.8.0)
+## 6. Audit — aligned vs. tensions (v0.10.0)
 
 **Aligned:**
 
@@ -213,6 +234,12 @@ arah -u 'https://target/blog?q=' --authorized -xss -payloads basic
 
 # no external engine
 arah -u https://target --authorized -nuclei=false
+
+# JS surface: bundles, public source maps, endpoints/flags (writes jssurface.json + js-src/)
+arah -u https://target --authorized -js
+
+# JS surface with a tight budget (no source extraction)
+arah -u https://target --authorized -js -js-scripts 10 -js-maps 2 -js-extract=false
 ```
 
 ---
@@ -225,6 +252,7 @@ arah -u https://target --authorized -nuclei=false
 | ACTIVE CHECKS | 4 generic + ≤ `-max-probes` (120) |
 | SURFACE REFLECTION | ≤ `-crawl-pages` (5) + endpoints × (1–4) + ladder ≤ `-max-payloads` |
 | DOM SURFACE | seed (≤1) + ≤ `-crawl-pages` (5) + ≤ 10 scripts |
+| JS SURFACE | seed (≤1) + ≤ `-js-scripts` (20) bundles + ≤ `-js-maps` (5) maps |
 | NUCLEI | external engine |
 
 All requests share the global rate limiter; WAF responses widen the gap.

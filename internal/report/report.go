@@ -127,6 +127,58 @@ func buildMD(rep model.Report) string {
 		b.WriteString("\n")
 	}
 
+	if js := rep.JSSurface; js != nil && len(js.Bundles) > 0 {
+		fmt.Fprintf(&b, "## JS surface (%d bundle(s))\n\n", len(js.Bundles))
+		fmt.Fprintf(&b, "Machine-readable map: `jssurface.json`.\n\n")
+		fmt.Fprintf(&b, "| Bundle | Status | Map | Sources | First-party | Extracted |\n|---|---|---|---|---|---|\n")
+		for _, x := range js.Bundles {
+			mapCell := "—"
+			if x.MapURL != "" {
+				mapCell = fmt.Sprintf("%d", x.MapStatus)
+			}
+			extracted := "—"
+			if x.ExtractedDir != "" {
+				extracted = "yes"
+			}
+			fmt.Fprintf(&b, "| `%s` | %d | %s | %d | %d | %s |\n",
+				strings.ReplaceAll(x.URL, "|", "%7C"), x.Status, mapCell, x.Sources, x.FirstParty, extracted)
+		}
+		if js.SourcesDir != "" {
+			fmt.Fprintf(&b, "\nExtracted sources: `%s`\n", js.SourcesDir)
+		}
+		if len(js.Endpoints) > 0 {
+			fmt.Fprintf(&b, "\n### JS endpoints (%d)\n\n", len(js.Endpoints))
+			limit := len(js.Endpoints)
+			if limit > 30 {
+				limit = 30
+			}
+			for _, e := range js.Endpoints[:limit] {
+				fmt.Fprintf(&b, "- `%s`\n", e)
+			}
+			if len(js.Endpoints) > limit {
+				fmt.Fprintf(&b, "- _… %d more in `jssurface.json`._\n", len(js.Endpoints)-limit)
+			}
+		}
+		if len(js.Flags) > 0 {
+			fmt.Fprintf(&b, "\n### Feature flags (%d)\n\n", len(js.Flags))
+			for _, f := range js.Flags {
+				fmt.Fprintf(&b, "- `%s`\n", f)
+			}
+		}
+		if len(js.SecretHints) > 0 {
+			fmt.Fprintf(&b, "\n### Credential candidates (%d, redacted)\n\n", len(js.SecretHints))
+			fmt.Fprintf(&b, "| Kind | File | Line | Value |\n|---|---|---|---|\n")
+			limit := len(js.SecretHints)
+			if limit > 12 {
+				limit = 12
+			}
+			for _, h := range js.SecretHints[:limit] {
+				fmt.Fprintf(&b, "| %s | `%s` | %d | `%s` |\n", h.Kind, h.File, h.Line, h.Redacted)
+			}
+		}
+		b.WriteString("\n")
+	}
+
 	if len(rep.Routes) > 0 {
 		fmt.Fprintf(&b, "## Discovered routes (%d)\n\n", len(rep.Routes))
 		for _, r := range rep.Routes {

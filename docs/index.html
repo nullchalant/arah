@@ -177,7 +177,7 @@
         <span class="badge"><b>Go</b> stdlib-only</span>
         <span class="badge"><b>GET</b> + one OPTIONS</span>
         <span class="badge"><b>MIT</b></span>
-        <span class="badge"><b>v0.8.6</b></span>
+        <span class="badge"><b>v0.10.0</b></span>
       </div>
       <div class="btns">
         <a class="btn primary" href="#install">Install</a>
@@ -189,7 +189,7 @@
 <span class="l2">█▀█ █▀▄ █▀█ █▀█</span></pre>
       <div class="name">ARAH</div>
       <div class="role">recon · assessment · proof</div>
-      <div class="ver">v0.8.6 · MIT</div>
+      <div class="ver">v0.10.0 · MIT</div>
     </div>
   </div>
 
@@ -198,7 +198,7 @@
     <div class="term">
       <div class="bar"><span class="dot d1"></span><span class="dot d2"></span><span class="dot d3"></span>
         <span class="title">arah -u https://target.example --authorized</span></div>
-<pre><span class="dm">  ▄▀█ █▀█ ▄▀█ █ █   v0.8.6</span>
+<pre><span class="dm">  ▄▀█ █▀█ ▄▀█ █ █   v0.10.0</span>
 <span class="dm">  █▀█ █▀▄ █▀█ █▀█   Adaptive Recon &amp; Assessment Harness</span>
 <span class="dm">                by nullchalant · github.com/nullchalant/arah</span>
 
@@ -239,7 +239,10 @@ go install github.com/nullchalant/arah@latest</div>
 
 <span class="c"># custom wordlist / UA list / proxy</span>
 ./arah -u https://target.example --authorized \
-  -wordlist paths.txt -max-probes 200 -ua-file uas.txt -proxy http://127.0.0.1:8080</div>
+  -wordlist paths.txt -max-probes 200 -ua-file uas.txt -proxy http://127.0.0.1:8080
+
+<span class="c"># JS surface: bundles → public source maps → endpoints/flags → jssurface.json</span>
+./arah -u https://target.example --authorized -js</div>
   </section>
 
   <section id="features">
@@ -263,6 +266,10 @@ go install github.com/nullchalant/arah@latest</div>
       <div class="fcard"><h3><span class="k v">06</span> Stealth guardrails</h3>
         <p>Single-host scope lock, global rate limit, GET + one OPTIONS, probe caps
         (default 120), no off-host redirects, no brute force.</p></div>
+      <div class="fcard"><h3><span class="k g">07</span> JS surface</h3>
+        <p>Enumerates same-host bundles, detects public source maps, extracts first-party
+        sources, maps API paths/routes/flags, and flags redacted credential candidates
+        (<code>-js</code>).</p></div>
     </div>
   </section>
 
