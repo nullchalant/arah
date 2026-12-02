@@ -249,6 +249,9 @@ gau target.example | ./arah -u https://target.example --authorized -xss -urls -
 Output: `report.md`, `report.json`, `evidence/<finding>.txt`, plus `jssurface.json`
 and `js-src/` when the JS pass runs, and `report.sarif` with `-sarif`.
 
+**One-page command map:** [`docs/CHEATSHEET.md`](docs/CHEATSHEET.md) — goal → command,
+JS surface, reflection/XSS, DOM/postMessage, CI, lab recipes, troubleshooting.
+
 ### Custom wordlists & User-Agent lists
 
 Built-ins stay the default; custom files are optional and additive.

@@ -73,6 +73,7 @@ Version: **v0.12.0** · Last updated: **2026-12-02**
 | `docs/index.html` | Self-contained GitHub Pages landing page (+`.nojekyll`) | site content / version badge |
 | `docs/METHODOLOGY-SURFACE-REFLECTION.md` | The reflection/control-testing methodology (SRM) | method changes |
 | `docs/CAPABILITIES-AND-PHASES.md` | Capability inventory + phase-alignment audit + change-control checklist | new phase/flag, boundary review |
+| `docs/CHEATSHEET.md` | One-page command map (goal → command, JS, XSS, DOM, CI, labs, troubleshooting) | new flag/mode or workflow change |
 | `docs/HEADERS-AND-IDENTIFICATION.md` | Bug-bounty headers: `-header`, propagation (checks + nuclei), platform names, UA precedence, secrets, checklist | header/UA behaviour, engagement setup |
 | `internal/model/model.go` | Shared types (`Report`, `Finding`, `TechResult`, `TLSInfo`, `Severity`) | adding a field to the report/finding |
 | `internal/httpx/httpx.go` | Scope‑locked, rate‑limited HTTP engine (`Options`, `Client`, `Do`); `Requests()` counter | request behavior, retries, proxy wiring |
@@ -510,6 +511,7 @@ grep -rn 'type .*struct' internal
 
 | Date | Ver | Change |
 |------|-----|--------|
+| 2026-12-02 | — | `docs/CHEATSHEET.md`: goal→command map, JS/XSS/DOM/CI flags, lab recipes, troubleshooting; linked from README + landing page + file map. |
 | 2026-12-02 | 0.12.0 | XSS depth: `internal/csp` policy analysis (weak vs mitigating, object-src/base-uri gaps), `severityFor` follows policy quality; reflect `attribute-url` context + `javascript:`/`data:` ladder + extra HTML5 payloads; domxss `analyzeMessages` (postMessage without origin); tests/docs. |
 | 2026-12-02 | 0.11.0 | Compact release: soft-404 baseline (`-soft404`, `checks.Stats`, `soft404.matches`); JS→checks/reflection handoff (`jsmap.ProbePaths/ProbeURLs`, `JSSurface.Params`, phase reorder); CI output (`-min-severity`, `-fail-on` exit 2, `-sarif` → `internal/report/sarif.go`); tests + docs. |
 | 2026-12-02 | 0.10.0 | JS surface (`internal/jsmap`, `-js`, `-js-scripts`, `-js-maps`, `-js-max-mb`, `-js-extract`): bundle enumeration → source-map detection/parse → first-party `sourcesContent` extraction (`js-src/`) → endpoints/routes/flags → redacted credential candidates (`jssurface.json`); Low CWE-538 + Medium CWE-798. `httpx.DoLimit/GetLimit` + `Response.Truncated` (32 MiB map cap, default 5 MiB elsewhere); tests; README/docs/STATE. |
