@@ -27,6 +27,11 @@ func TestClassify(t *testing.T) {
 		{"attribute", `<input value="HERE">`, "attribute"},
 		{"single attribute", `<input value='HERE'>`, "attribute"},
 		{"unquoted", `<input value=HERE>`, "unquoted"},
+		{"href", `<a href="HERE">x</a>`, "attribute-url"},
+		{"src", `<img src='HERE'>`, "attribute-url"},
+		{"action unquoted", `<form action=HERE>`, "attribute-url"},
+		{"data attr", `<object data="HERE">`, "attribute-url"},
+		{"event handler", `<div onclick="HERE">`, "attribute"},
 		{"script", `<script>var x="HERE";</script>`, "script"},
 		{"style", `<style>.x{content:"HERE"}</style>`, "style"},
 		{"title", `<title>HERE</title>`, "rcdata"},
@@ -322,6 +327,37 @@ func TestEncodedReflectionIsNotReported(t *testing.T) {
 	findings, _ := Run(testClient(t, srv.URL), in)
 	if len(findings) != 0 {
 		t.Errorf("encoded reflection must not be reported, got %+v", findings)
+	}
+}
+
+func TestURIAttributeLadder(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/go", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<a href="/next?to=%s">go</a>`, r.URL.Query().Get("q"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	in := Input{
+		Base:         srv.URL,
+		UA:           "arah-test",
+		Routes:       []string{"/go?q=hello"},
+		MaxParams:    5,
+		MaxPages:     1,
+		PayloadLevel: "basic",
+		MaxPayloads:  3,
+		UI:           ui.New(ui.Config{}),
+	}
+	findings, _ := Run(testClient(t, srv.URL), in)
+	if len(findings) != 1 {
+		t.Fatalf("findings = %d, want 1 (%+v)", len(findings), findings)
+	}
+	if !strings.Contains(findings[0].ID, "xss-payload") {
+		t.Fatalf("ladder did not upgrade the URL context: %+v", findings[0])
+	}
+	if !strings.Contains(strings.ToLower(findings[0].Description), "javascript:") && !strings.Contains(strings.ToLower(findings[0].Description), "payload") {
+		t.Fatalf("description missing payload detail: %s", findings[0].Description)
 	}
 }
 
