@@ -57,6 +57,13 @@ var (
 	endpointRe   = regexp.MustCompile("[\"'\x60](/(?:api|v[0-9]+|graphql|rest|internal)/[A-Za-z0-9_./{}$:-]{2,120})")
 	routeRe      = regexp.MustCompile("(?i)\\bpath\\s*:\\s*[\"'\x60]([^\"'\x60]{1,120})[\"'\x60]")
 	flagRe       = regexp.MustCompile(`(?i)(?:features|flags)\s*(?:\?\.)?\s*\[\s*["']([a-z0-9][a-z0-9-]{2,40})["']\s*\]`)
+	queryParamRe = regexp.MustCompile(`[?&]([A-Za-z0-9_\-\[\]]{1,40})=`)
+	getParamRe   = regexp.MustCompile(`\.(?:get|append|set|delete|has)\(\s*["']([A-Za-z0-9_\-\[\]]{1,40})["']\s*\)`)
+	paramsObjRe  = regexp.MustCompile(`(?i)\bparams\s*:\s*\{([^}]{0,500})\}`)
+	objKeyRe     = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]{1,40})\s*:`)
+	dollarSegRe  = regexp.MustCompile(`\$\{[^}]{1,40}\}`)
+	braceSegRe   = regexp.MustCompile(`\{[^}]{1,40}\}`)
+	colonSegRe   = regexp.MustCompile(`(^|/):[A-Za-z_][A-Za-z0-9_]*`)
 )
 
 // secretPatterns are deliberately narrow to keep the signal high. Hits are
@@ -134,6 +141,7 @@ func Run(c *httpx.Client, in Input) ([]model.Finding, Stats, *model.JSSurface) {
 	endpoints := map[string]bool{}
 	routes := map[string]bool{}
 	flags := map[string]bool{}
+	params := map[string]bool{}
 	var hints []model.JSSecretHint
 	seenHints := map[string]bool{}
 	seenMap := map[string]bool{}
@@ -151,7 +159,7 @@ func Run(c *httpx.Client, in Input) ([]model.Finding, Stats, *model.JSSurface) {
 		text := string(resp.Body)
 
 		// Always mine the bundle text; it is available even without a map.
-		analyzeText(text, endpoints, routes, flags)
+		analyzeText(text, endpoints, routes, flags, params)
 
 		mapURL := detectMapURL(jsURL, text, resp.Header.Get("SourceMap"))
 		if mapURL == "" && stats.Maps < in.MaxMaps && strings.HasSuffix(strings.ToLower(pathOf(jsURL)), ".js") {
@@ -195,7 +203,7 @@ func Run(c *httpx.Client, in Input) ([]model.Finding, Stats, *model.JSSurface) {
 
 							for idx := range srcs {
 								if idx < len(contents) && contents[idx] != "" {
-									analyzeText(contents[idx], endpoints, routes, flags)
+									analyzeText(contents[idx], endpoints, routes, flags, params)
 								}
 							}
 							hints = appendHints(hints, seenHints, scanSecrets(srcs, contents)...)
@@ -226,6 +234,7 @@ func Run(c *httpx.Client, in Input) ([]model.Finding, Stats, *model.JSSurface) {
 	surface.Endpoints = sortedKeys(endpoints, 200)
 	surface.Routes = sortedKeys(routes, 100)
 	surface.Flags = sortedKeys(flags, 50)
+	surface.Params = sortedKeys(params, 50)
 	surface.SecretHints = hints
 	stats.Endpoints = len(surface.Endpoints)
 	stats.Routes = len(surface.Routes)
@@ -321,8 +330,9 @@ func parseMap(data []byte) ([]string, []string, error) {
 	return m.Sources, m.SourcesContent, nil
 }
 
-// analyzeText collects API paths, client routes and feature-flag names.
-func analyzeText(text string, endpoints, routes, flags map[string]bool) {
+// analyzeText collects API paths, client routes, feature-flag names and
+// parameter names from a bundle or one reconstructed source file.
+func analyzeText(text string, endpoints, routes, flags, params map[string]bool) {
 	for _, m := range endpointRe.FindAllStringSubmatch(text, -1) {
 		ep := strings.TrimRight(m[1], ".,;)]}")
 		if i := strings.IndexAny(ep, "?#"); i >= 0 {
@@ -343,6 +353,106 @@ func analyzeText(text string, endpoints, routes, flags map[string]bool) {
 	for _, m := range flagRe.FindAllStringSubmatch(text, -1) {
 		flags[m[1]] = true
 	}
+	if params == nil {
+		return
+	}
+	for _, m := range queryParamRe.FindAllStringSubmatch(text, -1) {
+		params[m[1]] = true
+	}
+	for _, m := range getParamRe.FindAllStringSubmatch(text, -1) {
+		params[m[1]] = true
+	}
+	for _, m := range paramsObjRe.FindAllStringSubmatch(text, -1) {
+		for _, k := range objKeyRe.FindAllStringSubmatch(m[1], -1) {
+			if !reservedKey(k[1]) {
+				params[k[1]] = true
+			}
+		}
+	}
+}
+
+// reservedKey filters object keys that are JS/library noise rather than API
+// parameter names.
+func reservedKey(k string) bool {
+	switch strings.ToLower(k) {
+	case "headers", "method", "body", "data", "params", "url", "type", "id",
+		"name", "value", "key", "length", "toString", "constructor":
+		return true
+	}
+	return false
+}
+
+// ProbePaths converts JS-discovered endpoints into same-host probe paths for
+// the active checks. Template segments ({id}, ${id}, :id) become "1"; assets,
+// wildcards and over-long paths are dropped. Bounded by max.
+func ProbePaths(endpoints []string, max int) []string {
+	if max <= 0 {
+		max = 100
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, ep := range endpoints {
+		p, ok := normalizeProbePath(ep)
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(p)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, p)
+		if len(out) >= max {
+			break
+		}
+	}
+	return out
+}
+
+// ProbeURLs is ProbePaths joined to base (same-host URLs for the reflection
+// harvest).
+func ProbeURLs(base string, endpoints []string, max int) []string {
+	paths := ProbePaths(endpoints, max)
+	out := make([]string, 0, len(paths))
+	b := strings.TrimRight(base, "/")
+	for _, p := range paths {
+		out = append(out, b+p)
+	}
+	return out
+}
+
+func normalizeProbePath(ep string) (string, bool) {
+	ep = strings.TrimSpace(ep)
+	if i := strings.IndexAny(ep, "?#"); i >= 0 {
+		ep = ep[:i]
+	}
+	if ep == "" || !strings.HasPrefix(ep, "/") || strings.ContainsAny(ep, "* \t") || len(ep) > 150 {
+		return "", false
+	}
+	ep = dollarSegRe.ReplaceAllString(ep, "1")
+	ep = braceSegRe.ReplaceAllString(ep, "1")
+	ep = colonSegRe.ReplaceAllString(ep, "${1}1")
+	if ep == "/" || ep == "" || assetProbe(ep) {
+		return "", false
+	}
+	return ep, true
+}
+
+// assetProbe drops static assets so the checker does not spend probes on them.
+func assetProbe(p string) bool {
+	l := strings.ToLower(p)
+	if i := strings.LastIndex(l, "/"); i >= 0 {
+		l = l[i+1:]
+	}
+	if i := strings.LastIndex(l, "."); i >= 0 {
+		switch l[i:] {
+		case ".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+			".webp", ".ico", ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".webm",
+			".mp3", ".pdf", ".zip":
+			return true
+		}
+	}
+	return false
 }
 
 // scanSecrets reports narrow credential candidates with file/line context.

@@ -165,6 +165,12 @@ func buildMD(rep model.Report) string {
 				fmt.Fprintf(&b, "- `%s`\n", f)
 			}
 		}
+		if len(js.Params) > 0 {
+			fmt.Fprintf(&b, "\n### JS parameters (%d)\n\n", len(js.Params))
+			for _, p := range js.Params {
+				fmt.Fprintf(&b, "- `%s`\n", p)
+			}
+		}
 		if len(js.SecretHints) > 0 {
 			fmt.Fprintf(&b, "\n### Credential candidates (%d, redacted)\n\n", len(js.SecretHints))
 			fmt.Fprintf(&b, "| Kind | File | Line | Value |\n|---|---|---|---|\n")

@@ -374,8 +374,12 @@ The `JS SURFACE` phase (`-js`, default true with `-authorized`) enumerates same�
   (`-js-maps`, default 5);
 - parses the v3 map and writes first‑party `sourcesContent` into
   `<out>/js-src/<bundle>/` (`-js-extract`, default true);
-- maps API paths (`/api/…`, `/graphql`, `/v1/…`), client `path:"…"` routes and
-  `features["…"]` flags;
+- maps API paths (`/api/…`, `/graphql`, `/v1/…`), client `path:"…"` routes,
+  `features["…"]` flags and parameter names (`?x=`, `.get('x')`, `params:{…}`);
+- hands its endpoints and parameters to the later passes, bounded and same-host:
+  template segments (`{id}`, `${id}`, `:id`) become `1` and join the ACTIVE CHECKS
+  probe list; the same URLs join the reflection harvest; JS parameter names extend
+  the discovery wordlist when discovery is already enabled;
 - scans for narrow credential candidates (AWS access key, private key, GitHub/Slack/
   Stripe tokens, Google API key, SAS `sig=`, Bot Framework Direct Line secret) and
   records them **redacted** in `jssurface.json`.

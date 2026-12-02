@@ -463,6 +463,61 @@ func main() {
 	}
 
 	var findings []model.Finding
+
+	// JS surface runs before the probe/reflection passes so its endpoints and
+	// parameter names can feed them (bounded, same-host, GET-only).
+	jsStats := jsmap.Stats{}
+	var jsSurface *model.JSSurface
+	if jsOn {
+		jf, js, surf := jsmap.Run(client, jsmap.Input{
+			Base:        base,
+			RootBody:    info.Body,
+			Seed:        seed,
+			MaxScripts:  *jsScripts,
+			MaxMaps:     *jsMaps,
+			MaxMapBytes: int64(*jsMaxMB) << 20,
+			OutDir:      *outdir,
+			Extract:     *jsExtract,
+			UI:          prog,
+		})
+		findings = append(findings, jf...)
+		jsStats = js
+		jsSurface = surf
+	}
+	if jsOn && jsSurface != nil {
+		if ps := jsmap.ProbePaths(jsSurface.Endpoints, 100); len(ps) > 0 {
+			extraPaths = append(extraPaths, ps...)
+			prog.Info("js handoff: %d endpoint path(s) queued for active checks", len(ps))
+		}
+		if us := jsmap.ProbeURLs(base, jsSurface.Endpoints, 100); len(us) > 0 {
+			feedURLs = append(feedURLs, us...)
+			if len(feedURLs) > 5000 {
+				feedURLs = feedURLs[:5000]
+			}
+		}
+		if len(jsSurface.Params) > 0 && len(paramWords) > 0 {
+			have := map[string]bool{}
+			for _, w := range paramWords {
+				have[strings.ToLower(w)] = true
+			}
+			added := 0
+			for _, p := range jsSurface.Params {
+				if have[strings.ToLower(p)] {
+					continue
+				}
+				have[strings.ToLower(p)] = true
+				paramWords = append(paramWords, p)
+				added++
+				if len(paramWords) >= 200 {
+					break
+				}
+			}
+			if added > 0 {
+				prog.Info("js handoff: %d parameter name(s) added to discovery", added)
+			}
+		}
+	}
+
 	var reachable []string
 	checkStats := checks.Stats{}
 	if *authorized {
@@ -528,25 +583,6 @@ func main() {
 		domFindings = len(df)
 	}
 
-	jsStats := jsmap.Stats{}
-	var jsSurface *model.JSSurface
-	if jsOn {
-		jf, js, surf := jsmap.Run(client, jsmap.Input{
-			Base:        base,
-			RootBody:    info.Body,
-			Seed:        seed,
-			MaxScripts:  *jsScripts,
-			MaxMaps:     *jsMaps,
-			MaxMapBytes: int64(*jsMaxMB) << 20,
-			OutDir:      *outdir,
-			Extract:     *jsExtract,
-			UI:          prog,
-		})
-		findings = append(findings, jf...)
-		jsStats = js
-		jsSurface = surf
-	}
-
 	var notes []string
 	notes = append(notes, info.Notes...)
 	if *authorized && checkStats.BaselineOK {
@@ -575,10 +611,14 @@ func main() {
 		notes = append(notes, note)
 	}
 	if jsOn {
+		jsParamCount := 0
+		if jsSurface != nil {
+			jsParamCount = len(jsSurface.Params)
+		}
 		note := fmt.Sprintf(
-			"js surface: %d bundle(s), %d source map(s), %d source file(s) (%d first-party), %d endpoint(s), %d route(s), %d flag(s).",
+			"js surface: %d bundle(s), %d source map(s), %d source file(s) (%d first-party), %d endpoint(s), %d route(s), %d flag(s), %d param(s).",
 			jsStats.Bundles, jsStats.Maps, jsStats.Sources, jsStats.FirstParty,
-			jsStats.Endpoints, jsStats.Routes, jsStats.Flags)
+			jsStats.Endpoints, jsStats.Routes, jsStats.Flags, jsParamCount)
 		if jsStats.Secrets > 0 {
 			note += fmt.Sprintf(" %d redacted credential candidate(s) — not validated.", jsStats.Secrets)
 		}

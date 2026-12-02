@@ -27,17 +27,17 @@ with a copy-paste reproduction.
 ## 2. Pipeline
 
 ```
-RECON → FINGERPRINT → [ACTIVE CHECKS] → [SURFACE REFLECTION] → [DOM SURFACE] → [JS SURFACE] → [NUCLEI] → REPORT
-          always        -authorized      -authorized            -authorized     -authorized    optional   always
-                                      (-surface|-xss)          (-domxss)       (-js)
+RECON → FINGERPRINT → [JS SURFACE] → [ACTIVE CHECKS] → [SURFACE REFLECTION] → [DOM SURFACE] → [NUCLEI] → REPORT
+          always        -authorized    -authorized      -authorized            -authorized     optional   always
+                                      (-js)            (-surface|-xss)        (-domxss)
 ```
 
 | Gate | Condition | Default |
 |---|---|---|
+| JS SURFACE | `-authorized` AND `-js` | `-js=true` |
 | ACTIVE CHECKS | `-authorized` | off |
 | SURFACE REFLECTION | `-authorized` AND (`-surface` OR `-xss`) | `-surface=true` |
 | DOM SURFACE | `-authorized` AND `-domxss` | `-domxss=true` |
-| JS SURFACE | `-authorized` AND `-js` | `-js=true` |
 | NUCLEI | `-nuclei` AND binary on PATH | on |
 | REPORT | always | on |
 
@@ -110,7 +110,11 @@ header always matches the phases that actually run.
 - Map download within `-js-max-mb` and ≤ `-js-maps`; v3 parsing; first-party
   `sourcesContent` extraction into `<out>/js-src/<bundle>/` (`-js-extract`).
 - Mapping: API paths (`/api`, `/graphql`, `/v1`, `/rest`, `/internal`), client
-  `path:"…"` routes, `features["…"]`/`flags["…"]` names.
+  `path:"…"` routes, `features["…"]`/`flags["…"]` names, parameter names
+  (`?x=`, `.get('x')`, `params:{…}`).
+- Handoff: templated endpoints (`{id}`, `${id}`, `:id` → `1`) join the ACTIVE CHECKS
+  probe list and the reflection harvest; JS parameter names extend the discovery
+  wordlist when discovery is enabled. Bounded, same-host, GET-only.
 - Credential candidates (narrow patterns: AWS access key, private key, GitHub/Slack/
   Stripe tokens, Google API key, SAS `sig=`, Bot Framework Direct Line secret),
   stored **redacted** in `jssurface.json`.
@@ -144,10 +148,10 @@ header always matches the phases that actually run.
 |---|---|---|---|---|---|
 | RECON | base URL, client | headers/body/routes/robots/sitemap/TLS | no | no | observed |
 | FINGERPRINT | root response | tech + WAF list | no | no | signature |
-| ACTIVE CHECKS | recon data, `-wordlist` | exposure/misconfig findings | no (GET + OPTIONS) | no | content validator |
-| SURFACE REFLECTION | seed, URLs, routes, forms | redirect/XSS findings, map | no (GET only) | **opt-in only** | canary + inert proof |
-| DOM SURFACE | root/seed/routes, JS | potential DOM-XSS findings | no (GET only) | no | static flow |
 | JS SURFACE | root/seed HTML, bundles | source-map/secret findings, `jssurface.json`, extracted sources | no (GET only) | no | static parse |
+| ACTIVE CHECKS | recon data, JS paths, `-wordlist` | exposure/misconfig findings | no (GET + OPTIONS) | no | content validator |
+| SURFACE REFLECTION | seed, URLs, JS URLs, routes, forms | redirect/XSS findings, map | no (GET only) | **opt-in only** | canary + inert proof |
+| DOM SURFACE | root/seed/routes, JS | potential DOM-XSS findings | no (GET only) | no | static flow |
 | NUCLEI | target, tech | template findings | template-dependent | template-dependent | template matcher |
 | REPORT | findings, map | artifacts | no | no | — |
 

@@ -47,15 +47,53 @@ func TestParseMap(t *testing.T) {
 }
 
 func TestAnalyzeText(t *testing.T) {
-	ep, rt, fl := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	ep, rt, fl, pr := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	analyzeText(`
-		fetch("/api/Users/Me");
+		fetch("/api/Users/Me?email=1");
 		post(`+"`"+`/api/order-windows/${id}/close`+"`"+`);
 		const r = { path: "/admin/taxonomy" };
 		if (features["update-own-role"]) {}
-	`, ep, rt, fl)
+		new URLSearchParams(location.search).get("market");
+		axios.get("/api/x", { params: { companyCode: 1, plantId: 2 } });
+	`, ep, rt, fl, pr)
 	if !ep["/api/Users/Me"] || !rt["/admin/taxonomy"] || !fl["update-own-role"] {
 		t.Fatalf("missing extraction: ep=%v rt=%v fl=%v", ep, rt, fl)
+	}
+	for _, want := range []string{"email", "market", "companyCode", "plantId"} {
+		if !pr[want] {
+			t.Errorf("missing param %q (got %v)", want, pr)
+		}
+	}
+	if pr["headers"] || pr["method"] {
+		t.Errorf("reserved keys leaked into params: %v", pr)
+	}
+}
+
+func TestProbePaths(t *testing.T) {
+	got := ProbePaths([]string{
+		"/api/users/{id}",
+		"/api/orders/${orderId}/items",
+		"/api/markets/:marketId",
+		"/api/users/{id}", // duplicate
+		"/static/app.js",
+		"/api/export?format=x",
+		"/api/*",
+		"/",
+	}, 20)
+	want := []string{"/api/users/1", "/api/orders/1/items", "/api/markets/1", "/api/export"}
+	if len(got) != len(want) {
+		t.Fatalf("ProbePaths = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ProbePaths[%d] = %q, want %q (%v)", i, got[i], want[i], got)
+		}
+	}
+	if n := len(ProbePaths([]string{"/a/1", "/a/2", "/a/3"}, 2)); n != 2 {
+		t.Fatalf("cap not applied: %d", n)
+	}
+	if urls := ProbeURLs("https://t/", []string{"/api/x"}, 5); len(urls) != 1 || urls[0] != "https://t/api/x" {
+		t.Fatalf("ProbeURLs = %v", urls)
 	}
 }
 
@@ -90,7 +128,7 @@ func TestRunEndToEnd(t *testing.T) {
 	    "webpack://demo/./node_modules/lib/index.js"
 	  ],
 	  "sourcesContent": [
-	    "const r = { path: \"/admin\" }; fetch(\"/api/Users/Me\"); if (features[\"update-own-role\"]) {}; const k = \"AKIAABCDEFGHIJKLMNOP\";",
+	    "const r = { path: \"/admin\" }; fetch(\"/api/Users/Me?email=1\"); if (features[\"update-own-role\"]) {}; const k = \"AKIAABCDEFGHIJKLMNOP\"; new URLSearchParams(location.search).get(\"market\");",
 	    "module.exports = 1;"
 	  ],
 	  "mappings": ""
@@ -156,6 +194,9 @@ func TestRunEndToEnd(t *testing.T) {
 	}
 	if len(surface.Endpoints) == 0 || len(surface.Flags) != 1 || len(surface.Routes) == 0 {
 		t.Fatalf("surface lists: %+v", surface)
+	}
+	if len(surface.Params) == 0 {
+		t.Fatalf("expected JS params, got %+v", surface)
 	}
 	extracted := filepath.Join(out, "js-src", "app-js", "src", "app.ts")
 	if _, err := os.Stat(extracted); err != nil {

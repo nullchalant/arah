@@ -14,7 +14,7 @@ Version: **v0.10.0** · Last updated: **2026-12-02**
 - Pure Go stdlib (no deps). Single binary. `go build` → `arah`.
 - Canonical module path `github.com/nullchalant/arah`; every `.go` file carries a
   copyright + `SPDX-License-Identifier: MIT` header; banner/report include author + repo URL.
-- Pipeline: `main → httpx → recon → tech → checks → reflect → domxss → jsmap → nuclei(optional) → report`, with a live
+- Pipeline: `main → httpx → recon → tech → jsmap → checks → reflect → domxss → nuclei(optional) → report`, with a live
   `internal/ui` renderer fed by every stage (phases, bar, streamed hits).
 - Guardrails: scope‑locked single host, global rate limit, GET‑only, retries, optional proxy, UA randomizer.
 - WAF-aware (v0.4): vendor fingerprint + challenge/block detection, polite auto-backoff (`Retry-After`),
@@ -46,6 +46,8 @@ Version: **v0.10.0** · Last updated: **2026-12-02**
   mapping, redacted credential candidates (`jssurface.json`). Low source-map
   disclosure (CWE-538) + Medium strong-secret candidate (CWE-798); GET-only, no JS
   execution, no credential replay. `-js` (default true with `-authorized`).
+  Runs before ACTIVE CHECKS/reflection: templated endpoints (→ `1`) join the probe
+  list and harvest URLs; JS parameter names extend discovery when enabled.
 - Self-update (v0.8.4): `arah -update` builds `@latest` with the local Go toolchain,
   sanity-checks the new binary, backs up the current one and atomically replaces it.
   `-version` prints the build; no auto-update.
@@ -240,6 +242,10 @@ Version: **v0.10.0** · Last updated: **2026-12-02**
 ### `internal/jsmap`
 - `type Input{Base,RootBody,Seed,MaxScripts,MaxMaps,MaxMapBytes,OutDir,Extract,UI}` ·
   `type Stats{Bundles,Maps,Sources,FirstParty,Endpoints,Routes,Flags,Secrets,Skipped}`.
+- `ProbePaths(endpoints,max)`, `ProbeURLs(base,endpoints,max)` — templated endpoints
+  (`{id}`/`${id}`/`:id` → `1`), assets/wildcards dropped; feed checks + reflection.
+- `analyzeText` also collects parameter names (`?x=`, `.get('x')`, `params:{…}`) into
+  `JSSurface.Params` (reserved object keys filtered).
 - `Run(c *httpx.Client, in Input) ([]model.Finding, Stats, *model.JSSurface)` — phase
   `JS SURFACE`; root + seed `<script src>` → same-host bundles → map detection
   (`sourceMappingURL` comment, `SourceMap` header, `.js.map`) → v3 parse → extraction.
@@ -304,12 +310,18 @@ main.main
   │     ├─ Phase RECON → root GET → title + routes (+ waf.Detect on root)
   │     ├─ Phase FINGERPRINT → tech.Detect(...) + robots/sitemap + TLS
   │     └─ ui.Info/OK/Warn per step
-  ├─ [if -authorized] checks.Run(client, Input{...,Extra,Robots,Sitemap,UI})
+  ├─ [if -authorized && -js] jsmap.Run(client, Input{RootBody,Seed,MaxScripts,MaxMaps,OutDir})
+  │     ├─ Phase JS SURFACE → bundles → sourceMappingURL/SourceMap/.map → parse → extract
+  │     │   first-party sources (js-src/) → endpoints/routes/flags/params → redacted secrets
+  │     ├─ handoff: ProbePaths → checks Extra; ProbeURLs → reflect URLs; Params → discovery
+  │     └─ Low CWE-538 + Medium CWE-798 (strong only) → jssurface.json + report note
+  ├─ [if -authorized] checks.Run(client, Input{...,Extra,Robots,Sitemap,Soft404,UI})
   │     ├─ Phase ACTIVE CHECKS → headerAudit/headerSignals/cookieAudit/cors/options → ui.Hit
-  │     └─ paths = buildProbes(tech, -wordlist, robots/sitemap) (caps 90/100/120)
-  │          per path: ui.Bar → GET → waf.Detect (masked ⇒ skip + SlowDown) → validatorFor → ui.Hit
+  │     ├─ fetchSoft404 (1 random path) → matching probes suppressed (Stats.Suppressed)
+  │     └─ paths = buildProbes(tech, -wordlist, robots/sitemap, JS paths) (caps 90/100/120)
+  │          per path: ui.Bar → GET → waf.Detect (masked ⇒ skip + SlowDown) → soft404 → validatorFor → ui.Hit
   ├─ [if -authorized && (-surface || -xss)] reflect.Run(client, Input{...})
-  │     ├─ Phase SURFACE REFLECTION → harvest: -u seed → -urls/-gau history → links/forms/
+  │     ├─ Phase SURFACE REFLECTION → harvest: -u seed → -urls/-gau/JS URLs → links/forms/
   │     │   robots/sitemap → bounded crawl (-crawl-pages) → param discovery (× paths)
   │     ├─ per endpoint: canary GET → classify (Location/text/attr/script) → redirect check /
   │     │   inert `<b>` proof → optional payload ladder (-payloads) → ui.Hit; WAF-masked discarded
@@ -318,15 +330,11 @@ main.main
   │     ├─ Phase DOM SURFACE → inline + same-host JS source→sink (vendor/minified skipped,
   │     │   flow gate) → Medium "potential" finding + browser repro; no payload sent
   │     └─ Stats{Pages,Scripts} → report note
-  ├─ [if -authorized && -js] jsmap.Run(client, Input{RootBody,Seed,MaxScripts,MaxMaps,OutDir})
-  │     ├─ Phase JS SURFACE → bundles → sourceMappingURL/SourceMap/.map → parse → extract
-  │     │   first-party sources (js-src/) → endpoints/routes/flags → redacted secrets
-  │     └─ Low CWE-538 + Medium CWE-798 (strong only) → jssurface.json + report note
   ├─ [if nuclei present] nuclei.Run(base, tech, opts, ui)
   │     └─ Phase NUCLEI → stream JSONL (ui.Hit) + stats JSON (ui.Bar)
   ├─ dedupeFindings (URL+title) · WAF caveat + throttle notes
   ├─ Phase REPORT → report.Write(outdir, Report) ► report.md + report.json + evidence/*.txt
-  │                                              (+ surface.json when Surface non-empty)
+  │                                              (+ surface.json, jssurface.json, js-src/)
   └─ ui.Finish → ui.Summary (or JSON on stdout / silent)
 ```
 

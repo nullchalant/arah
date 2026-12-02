@@ -112,6 +112,7 @@ type JSSurface struct {
 	Endpoints    []string       `json:"endpoints,omitempty"`
 	Routes       []string       `json:"routes,omitempty"`
 	Flags        []string       `json:"flags,omitempty"`
+	Params       []string       `json:"params,omitempty"`
 	SecretHints  []JSSecretHint `json:"secret_hints,omitempty"`
 	SourcesDir   string         `json:"sources_dir,omitempty"`
 	SkippedHosts int            `json:"skipped_out_of_scope,omitempty"`
