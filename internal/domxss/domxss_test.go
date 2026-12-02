@@ -259,6 +259,40 @@ func TestDeepMinifiedScriptMined(t *testing.T) {
 	}
 }
 
+func TestPostMessageWithoutOrigin(t *testing.T) {
+	fs := analyzeScript("inline", "https://t.example/",
+		`addEventListener("message", function(e){ document.body.innerHTML = e.data; });`, false)
+	found := false
+	for _, f := range fs {
+		if strings.HasPrefix(f.ID, "dom-postmessage-") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("postMessage finding missing: %+v", fs)
+	}
+}
+
+func TestPostMessageWithOrigin(t *testing.T) {
+	fs := analyzeScript("inline", "https://t.example/",
+		`addEventListener("message", function(e){ if (e.origin !== "https://ok.example") return; document.body.innerHTML = e.data; });`, false)
+	for _, f := range fs {
+		if strings.HasPrefix(f.ID, "dom-postmessage-") {
+			t.Fatalf("origin-checked listener flagged: %+v", f)
+		}
+	}
+}
+
+func TestPostMessageNoSink(t *testing.T) {
+	fs := analyzeScript("inline", "https://t.example/",
+		`addEventListener("message", function(e){ console.log(e.data); });`, false)
+	for _, f := range fs {
+		if strings.HasPrefix(f.ID, "dom-postmessage-") {
+			t.Fatalf("listener without a sink flagged: %+v", f)
+		}
+	}
+}
+
 func TestInlineHandlerMining(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer srv.Close()

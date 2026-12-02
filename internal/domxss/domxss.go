@@ -21,9 +21,11 @@ import (
 )
 
 var (
-	scriptTagRe = regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script>`)
-	scriptSrcRe = regexp.MustCompile(`(?i)\bsrc\s*=\s*["']([^"']+)["']`)
-	handlerRe   = regexp.MustCompile(`(?is)\bon[a-z]{3,}\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))`)
+	scriptTagRe   = regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script>`)
+	scriptSrcRe   = regexp.MustCompile(`(?i)\bsrc\s*=\s*["']([^"']+)["']`)
+	handlerRe     = regexp.MustCompile(`(?is)\bon[a-z]{3,}\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))`)
+	messageRe     = regexp.MustCompile(`(?i)(?:addEventListener\s*\(\s*['"]message['"]|\.onmessage\s*=)`)
+	originCheckRe = regexp.MustCompile(`(?i)\.origin\b`)
 )
 
 // paramRes extracts the query parameter name a script reads, newest patterns
@@ -220,10 +222,18 @@ func analyzePage(pageURL string, body []byte, deep bool, queue *[]scriptRef, see
 	return out
 }
 
-// analyzeScript flags a script where a URL source and an HTML/JS sink co-occur.
+// analyzeScript runs the URL-source→sink flow analysis plus the postMessage
+// origin-check heuristic.
+func analyzeScript(origin, pageURL, text string, tight bool) []model.Finding {
+	out := analyzeFlow(origin, pageURL, text, tight)
+	out = append(out, analyzeMessages(pageURL, text)...)
+	return out
+}
+
+// analyzeFlow flags a script where a URL source and an HTML/JS sink co-occur.
 // tight enables minified-bundle mode: a stricter proximity window and a
 // mandatory parameter extraction keep vendor-noise out.
-func analyzeScript(origin, pageURL, text string, tight bool) []model.Finding {
+func analyzeFlow(origin, pageURL, text string, tight bool) []model.Finding {
 	scan := stripNavLiterals(text)
 	var srcHits, sinkHits []marker
 	for _, s := range sources {
@@ -300,6 +310,56 @@ func analyzeScript(origin, pageURL, text string, tight bool) []model.Finding {
 			"Static analysis marks it as potential; confirm execution in a browser or with a headless/DOM scanner.",
 		Source: "arah",
 	}}
+}
+
+// analyzeMessages flags a message-event listener that reaches an HTML/JS sink
+// within a 2 KB window without an apparent event.origin check. A cross-origin
+// window can deliver the payload when the listener trusts any sender.
+func analyzeMessages(pageURL, text string) []model.Finding {
+	if len(text) > 4<<20 {
+		text = text[:4<<20]
+	}
+	for _, loc := range messageRe.FindAllStringIndex(text, -1) {
+		end := loc[0] + 2000
+		if end > len(text) {
+			end = len(text)
+		}
+		window := text[loc[0]:end]
+		if originCheckRe.MatchString(window) {
+			continue
+		}
+		sinkName := ""
+		for _, s := range sinks {
+			if s.re.MatchString(window) {
+				sinkName = s.name
+				break
+			}
+		}
+		if sinkName == "" {
+			continue
+		}
+		snippet := strings.Join(strings.Fields(window), " ")
+		if len(snippet) > 220 {
+			snippet = snippet[:220] + "…"
+		}
+		return []model.Finding{{
+			ID:       "dom-postmessage-" + slug(sinkName),
+			Title:    "postMessage listener without origin validation reaches " + sinkName + " (CWE-346/CWE-79)",
+			Severity: model.SevMedium,
+			Category: "xss",
+			Target:   pageURL,
+			URL:      pageURL,
+			Evidence: fmt.Sprintf("Page: %s\nListener: message event, no .origin check within 2 KB\nSink: %s\n\n%s",
+				pageURL, sinkName, snippet),
+			Repro: fmt.Sprintf("# in an authorized browser, open the page and postMessage from another window:\n"+
+				"# window.open('%s').postMessage('<img src=x onerror=alert(document.domain)>','*')", pageURL),
+			Description: "A message-event listener reaches an HTML/JS sink without an apparent event.origin check. " +
+				"If the page accepts messages from any origin, a cross-origin window can deliver the payload. " +
+				"Static analysis marks it potential; confirm in a browser.",
+			Source: "arah",
+		}}
+	}
+	return nil
 }
 
 // analyzeHandlers mines inline event-handler attributes for a source→sink flow
