@@ -2,7 +2,7 @@
 
 **Adaptive Recon & Assessment Harness** · created by **nullchalant**
 One host, full surface: fingerprint → JS/source-map mapping → detection checks → reflection/DOM → replayable findings.
-Version: **v0.12.0** · Last updated: **2026-12-02**
+Version: **v0.12.1** · Last updated: **2026-12-02**
 
 > Purpose of this file: a living **map** of the codebase so we can debug fast and know
 > exactly *where* to add a function. **Update this file whenever you add/move a function.**
@@ -121,6 +121,9 @@ Version: **v0.12.0** · Last updated: **2026-12-02**
 - `dedupeFindings(fs []model.Finding) ([]model.Finding, int)` — URL+title de-dup, keeps the more severe.
 - `maskProxy(p string) string`, `sanitizeHost(h string) string`, `severityRank(s string) int`
   (`-min-severity` / `-fail-on`; 0 = unknown/off).
+- help: `usage()` (grouped `-h`; called via `flag.Usage`), `usageGroups`
+  (named sections + flag names), `printFlag(w,f)` and `defaultSuffix(f)`
+  (type/default rendering); unlisted flags fall back to “Other”.
 - consts: `version, name, expanded, author, defaultUA`.
 
 ### `internal/model`
@@ -512,6 +515,7 @@ grep -rn 'type .*struct' internal
 | Date | Ver | Change |
 |------|-----|--------|
 | 2026-12-02 | — | `docs/CHEATSHEET.md`: goal→command map, JS/XSS/DOM/CI flags, lab recipes, troubleshooting; linked from README + landing page + file map. |
+| 2026-12-02 | 0.12.1 | Grouped `-h` help: `usage()`/`usageGroups`/`printFlag`/`defaultSuffix`, named sections, examples, doc links, “Other” fallback. |
 | 2026-12-02 | 0.12.0 | XSS depth: `internal/csp` policy analysis (weak vs mitigating, object-src/base-uri gaps), `severityFor` follows policy quality; reflect `attribute-url` context + `javascript:`/`data:` ladder + extra HTML5 payloads; domxss `analyzeMessages` (postMessage without origin); tests/docs. |
 | 2026-12-02 | 0.11.0 | Compact release: soft-404 baseline (`-soft404`, `checks.Stats`, `soft404.matches`); JS→checks/reflection handoff (`jsmap.ProbePaths/ProbeURLs`, `JSSurface.Params`, phase reorder); CI output (`-min-severity`, `-fail-on` exit 2, `-sarif` → `internal/report/sarif.go`); tests + docs. |
 | 2026-12-02 | 0.10.0 | JS surface (`internal/jsmap`, `-js`, `-js-scripts`, `-js-maps`, `-js-max-mb`, `-js-extract`): bundle enumeration → source-map detection/parse → first-party `sourcesContent` extraction (`js-src/`) → endpoints/routes/flags → redacted credential candidates (`jssurface.json`); Low CWE-538 + Medium CWE-798. `httpx.DoLimit/GetLimit` + `Response.Truncated` (32 MiB map cap, default 5 MiB elsewhere); tests; README/docs/STATE. |

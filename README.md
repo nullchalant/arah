@@ -12,10 +12,11 @@ emits a Markdown + JSON report where **every finding carries a copy‑paste repr
 > ⚠️ Use only against systems you are **authorized** to test. ARAH is scope‑locked, rate‑limited
 > and **GET‑only** by default — but authorization is still your responsibility.
 
-> **Status:** **v0.12.0** (2026‑12‑02) — XSS depth: CSP policy analysis, URL‑attribute
-> (`javascript:`/`data:`) context, extra HTML5 ladder payloads, and postMessage
-> origin-check findings. Includes soft‑404, JS surface/source maps, CI output,
-> DOM‑XSS, `surface.json`, payload ladder, header forwarding and `-update`.
+> **Status:** **v0.12.1** (2026‑12‑02) — grouped `arah -h` help (named sections:
+> target/modes, recon, reflection/XSS, DOM, JS, nuclei, identity, output/CI,
+> maintenance). Includes v0.12.0 XSS depth: CSP policy analysis, URL‑attribute
+> (`javascript:`/`data:`) context, HTML5 ladder payloads, postMessage origin
+> checks; plus soft‑404, JS/source maps, CI output, `surface.json` and `-update`.
 
 ## Author & canonical repository
 
@@ -511,6 +512,15 @@ progress bar, request/rate counters, ETA, and findings printed the moment they a
   as findings — ARAH backs off, honours `Retry-After`, and flags results as possibly masked.
 
 ---
+
+### v0.12.1 (grouped help)
+
+- `arah -h` now prints named sections instead of one alphabetical flag dump:
+  **Target & modes**, **Recon & path checks**, **Reflection & XSS**, **DOM surface**,
+  **JS surface**, **Nuclei**, **Identity/transport/stealth**, **Output & CI**,
+  **Maintenance**, then examples and doc links. Unlisted (new) flags fall back to
+  “Other”, so nothing can disappear from `-h`. Custom `flag.Usage` + `printFlag`
+  keep the type/default rendering consistent with the standard library.
 
 ### v0.12.0 (XSS depth: CSP analysis, URL attributes, postMessage)
 

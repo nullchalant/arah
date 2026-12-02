@@ -43,7 +43,7 @@ import (
 )
 
 const (
-	version   = "0.12.0"
+	version   = "0.12.1"
 	name      = "ARAH"
 	expanded  = "Adaptive Recon & Assessment Harness"
 	author    = "nullchalant"
@@ -125,6 +125,7 @@ func main() {
 		hdrs[strings.TrimSpace(v[:i])] = strings.TrimSpace(v[i+1:])
 		return nil
 	})
+	flag.Usage = usage
 	flag.Parse()
 
 	if *showVer {
@@ -783,6 +784,102 @@ func main() {
 	if failExit {
 		os.Exit(2)
 	}
+}
+
+// usageGroup names one help section and the flags it contains. Flags not listed
+// here still appear under "Other", so a new flag can never disappear from -h.
+type usageGroup struct {
+	name  string
+	flags []string
+}
+
+var usageGroups = []usageGroup{
+	{"Target & modes", []string{"u", "authorized", "rate"}},
+	{"Recon & path checks", []string{"max-probes", "soft404", "wordlist"}},
+	{"Reflection & XSS", []string{
+		"surface", "xss", "gf", "urls", "param-words", "gau", "crawl-pages",
+		"max-params", "payloads", "payload-file", "max-payloads",
+	}},
+	{"DOM surface", []string{"domxss", "domxss-deep", "domxss-scripts"}},
+	{"JS surface", []string{"js", "js-scripts", "js-maps", "js-max-mb", "js-extract"}},
+	{"Nuclei", []string{"nuclei", "severity", "threads"}},
+	{"Identity, transport & stealth", []string{
+		"ua", "ua-file", "ua-random", "proxy", "timeout", "retries", "header", "cookie", "insecure",
+	}},
+	{"Output & CI", []string{"o", "json", "min-severity", "fail-on", "sarif", "silent", "no-color"}},
+	{"Maintenance", []string{"version", "update"}},
+}
+
+// usage prints grouped help instead of the flat alphabetical flag list.
+func usage() {
+	out := flag.CommandLine.Output()
+	prog := strings.ToLower(name)
+	fmt.Fprintf(out, "%s v%s — %s\n", name, version, expanded)
+	fmt.Fprintln(out, "One host, full surface: fingerprint → JS/source-map mapping → detection checks → reflection/DOM → replayable findings.")
+	fmt.Fprintf(out, "\nUsage:\n  %s -u <https://target> [flags]\n\n", prog)
+
+	seen := map[string]bool{}
+	for _, g := range usageGroups {
+		var group []*flag.Flag
+		for _, n := range g.flags {
+			if f := flag.Lookup(n); f != nil {
+				group = append(group, f)
+				seen[n] = true
+			}
+		}
+		if len(group) == 0 {
+			continue
+		}
+		fmt.Fprintf(out, "%s:\n", g.name)
+		for _, f := range group {
+			printFlag(out, f)
+		}
+		fmt.Fprintln(out)
+	}
+
+	var rest []*flag.Flag
+	flag.VisitAll(func(f *flag.Flag) {
+		if !seen[f.Name] {
+			rest = append(rest, f)
+		}
+	})
+	if len(rest) > 0 {
+		fmt.Fprintln(out, "Other:")
+		for _, f := range rest {
+			printFlag(out, f)
+		}
+		fmt.Fprintln(out)
+	}
+
+	fmt.Fprintln(out, "Examples:")
+	fmt.Fprintf(out, "  %s -u https://target.example\n", prog)
+	fmt.Fprintf(out, "  %s -u https://target.example --authorized -o out/ -sarif\n", prog)
+	fmt.Fprintf(out, "  %s -u 'https://target.example/path?q=' --authorized -xss -payloads basic\n", prog)
+	fmt.Fprintf(out, "  %s -u https://target.example --authorized -js\n", prog)
+	fmt.Fprintln(out, "\nDocs: README.md · docs/CHEATSHEET.md · docs/CAPABILITIES-AND-PHASES.md")
+}
+
+// printFlag renders one flag like flag.PrintDefaults, with the type and a
+// non-zero default only.
+func printFlag(w io.Writer, f *flag.Flag) {
+	typeName, desc := flag.UnquoteUsage(f)
+	head := "  -" + f.Name
+	if typeName != "" {
+		head += " " + typeName
+	}
+	fmt.Fprintf(w, "%s\n        %s", head, desc)
+	if d := defaultSuffix(f); d != "" {
+		fmt.Fprintf(w, " (default %s)", d)
+	}
+	fmt.Fprintln(w)
+}
+
+func defaultSuffix(f *flag.Flag) string {
+	switch f.DefValue {
+	case "", "false", "0":
+		return ""
+	}
+	return f.DefValue
 }
 
 // normalize returns the scope base (scheme://host), the host, and an optional

@@ -14,6 +14,7 @@ go install github.com/nullchalant/arah@latest
 arah -update                       # self-update (backup + atomic replace)
 GOPROXY=direct arah -update        # bypass a stale module proxy
 arah -version
+arah -h                            # grouped help: target, recon, XSS, DOM, JS, nuclei, CI
 ```
 
 ---
