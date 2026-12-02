@@ -158,12 +158,17 @@ Version: **v0.10.0** · Last updated: **2026-12-02**
 - Tests: `wordlists_test.go` (loader, framework lists).
 
 ### `internal/checks`
-- `type Input{Base,UA,Headers,Tech,Extra,Robots,Sitemap,MaxProbes,UI}` — everything the checks need
-  from recon; `Extra` = user paths from `-wordlist`, `MaxProbes` = `-max-probes` (0 → 120).
+- `type Input{Base,UA,Headers,Tech,Extra,Robots,Sitemap,MaxProbes,Soft404,UI}` — everything the checks need
+  from recon; `Extra` = user paths from `-wordlist`, `MaxProbes` = `-max-probes` (0 → 120),
+  `Soft404` = `-soft404` (random-path baseline).
+- `type Stats{BaselineOK,BaselineStatus,BaselineBytes,Probed,Suppressed}` — returned by `Run`.
 - `type valFn func(status int, body []byte, ct string) (bool, string, model.Severity)`.
-- `Run(c *httpx.Client, in Input) ([]model.Finding, []string)`
+- `Run(c *httpx.Client, in Input) ([]model.Finding, []string, Stats)`
   — phase `ACTIVE CHECKS`; `u.Bar(i,total,path)` per probe; `u.Hit(...)` streams each finding;
   WAF challenge/block responses are skipped (never validated) and trigger `c.SlowDown()`.
+- soft-404: `fetchSoft404` (one random-path GET), `soft404.matches` (status + normalized body,
+  or near-identical length with the same content-type class for 200s), `normalizeBody`,
+  `sameCTClass`, `randomHex`; matching probes are counted in `Stats.Suppressed` and skipped.
 - generic: `headerAudit`, `headerSignals` (uncommon headers), `cookieAudit` (session flags),
   `corsCheck`, `optionsCheck`.
 - dispatch: `validatorFor(path string) valFn`  ← **switch that maps path → validator**;
@@ -442,7 +447,7 @@ grep -rn 'type .*struct' internal
 ## 7. Current flags (v0.10.0)
 
 `-u` `-authorized` `-rate` `-severity` `-nuclei` `-o` `-ua` `-ua-file` `-ua-random` `-wordlist`
-`-max-probes` `-surface` `-xss` `-gf` `-domxss` `-domxss-deep` `-domxss-scripts`
+`-max-probes` `-soft404` `-surface` `-xss` `-gf` `-domxss` `-domxss-deep` `-domxss-scripts`
 `-js` `-js-scripts` `-js-maps` `-js-max-mb` `-js-extract` `-urls`
 `-param-words` `-gau` `-crawl-pages` `-max-params` `-payloads` `-payload-file` `-max-payloads`
 `-proxy` `-timeout` `-retries` `-header` `-cookie` `-insecure` `-threads` `-silent` `-json`

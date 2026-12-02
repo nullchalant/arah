@@ -72,6 +72,7 @@ func main() {
 		jsonOut    = flag.Bool("json", false, "print the report JSON to stdout")
 		noColor    = flag.Bool("no-color", false, "disable ANSI colours in the live UI")
 		maxProbes  = flag.Int("max-probes", 120, "hard cap on probe paths per run (10-1000)")
+		soft404    = flag.Bool("soft404", true, "suppress wildcard/catch-all probe responses using a random-path baseline")
 		surface    = flag.Bool("surface", true, "run the reflection pass (open redirect + reflected XSS) with -authorized")
 		xssMode    = flag.Bool("xss", false, "XSS-focused pass: discover params on paths (common names + GAU URLs), XSS proofs only")
 		gauFlag    = flag.Bool("gau", false, "collect historical URLs with the local gau binary (if installed)")
@@ -463,8 +464,9 @@ func main() {
 
 	var findings []model.Finding
 	var reachable []string
+	checkStats := checks.Stats{}
 	if *authorized {
-		f, r := checks.Run(client, checks.Input{
+		f, r, cs := checks.Run(client, checks.Input{
 			Base:      base,
 			UA:        ua,
 			Headers:   info.Headers,
@@ -473,10 +475,12 @@ func main() {
 			Robots:    info.Robots,
 			Sitemap:   info.Sitemap,
 			MaxProbes: *maxProbes,
+			Soft404:   *soft404,
 			UI:        prog,
 		})
 		findings = append(findings, f...)
 		reachable = append(reachable, r...)
+		checkStats = cs
 	}
 
 	surfaceStats := reflect.Stats{}
@@ -545,6 +549,11 @@ func main() {
 
 	var notes []string
 	notes = append(notes, info.Notes...)
+	if *authorized && checkStats.BaselineOK {
+		notes = append(notes, fmt.Sprintf(
+			"soft-404 baseline: HTTP %d · %d B · suppressed %d/%d wildcard probe response(s).",
+			checkStats.BaselineStatus, checkStats.BaselineBytes, checkStats.Suppressed, checkStats.Probed))
+	}
 	if surfaceOn {
 		note := fmt.Sprintf(
 			"surface reflection: %d endpoint(s) (%d guessed), %d probe(s), %d skipped (state-changing params), %d finding(s).",

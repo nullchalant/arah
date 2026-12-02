@@ -6,10 +6,14 @@ package checks
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nullchalant/arah/internal/httpx"
 	"github.com/nullchalant/arah/internal/model"
+	"github.com/nullchalant/arah/internal/ui"
 )
 
 const sampleRobots = `# comment
@@ -166,6 +170,92 @@ func TestCookieAudit(t *testing.T) {
 	h3.Add("Set-Cookie", "theme=dark; Path=/")
 	if fs := cookieAudit(h3, "https://target.example", "UA"); len(fs) != 0 {
 		t.Fatalf("non-session cookie flagged: %+v", fs)
+	}
+}
+
+func TestSoft404Matches(t *testing.T) {
+	body := []byte("<html><title>Not found</title></html>")
+	b := soft404{ok: true, status: 200, body: body, norm: normalizeBody(body), ct: "text/html; charset=utf-8"}
+
+	if !b.matches(200, []byte("<html>  <title>Not   found</title></html> "), "text/html") {
+		t.Fatal("normalized-identical body should match")
+	}
+	if b.matches(404, body, "text/html") {
+		t.Fatal("different status must not match")
+	}
+	if b.matches(200, []byte(strings.Repeat("y", len(body))), "application/json") {
+		t.Fatal("different content-type class must not match")
+	}
+	if b.matches(200, []byte(strings.Repeat("y", len(body)+2048)), "text/html") {
+		t.Fatal("far larger body must not match")
+	}
+	if !b.matches(200, []byte(strings.Repeat("y", len(body)+10)), "text/html; charset=utf-8") {
+		t.Fatal("near-identical length with same content-type should match")
+	}
+
+	b404 := soft404{ok: true, status: 404, body: body, norm: normalizeBody(body), ct: "text/html"}
+	if !b404.matches(404, body, "text/html") {
+		t.Fatal("identical 404 page should match")
+	}
+	if (soft404{}).matches(200, body, "text/html") {
+		t.Fatal("disabled baseline must never match")
+	}
+}
+
+func TestSoft404SuppressesWildcardProbes(t *testing.T) {
+	page := `<html><head><title>Index of /</title></head><body><h1>Index of /</h1></body></html>`
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(page))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	newClient := func() *httpx.Client {
+		c, err := httpx.New(httpx.Options{
+			PerSec:    1000,
+			ScopeHost: "127.0.0.1",
+			Timeout:   5 * time.Second,
+			Insecure:  true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	in := Input{
+		Base:      srv.URL,
+		Extra:     []string{"/documentation"},
+		MaxProbes: 120,
+		Soft404:   true,
+		UI:        ui.New(ui.Config{Enabled: false}),
+	}
+	fs, _, st := Run(newClient(), in)
+	if !st.BaselineOK || st.Suppressed == 0 {
+		t.Fatalf("baseline not applied: %+v", st)
+	}
+	for _, f := range fs {
+		if strings.Contains(f.Title, "Directory listing") {
+			t.Fatalf("wildcard page was validated: %+v", f)
+		}
+	}
+
+	in.Soft404 = false
+	in.UI = ui.New(ui.Config{Enabled: false})
+	fs2, _, st2 := Run(newClient(), in)
+	if st2.Suppressed != 0 {
+		t.Fatalf("suppressed without baseline: %+v", st2)
+	}
+	found := false
+	for _, f := range fs2 {
+		if strings.Contains(f.Title, "Directory listing") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected a directory-listing finding without the baseline")
 	}
 }
 

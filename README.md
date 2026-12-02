@@ -209,6 +209,7 @@ gau target.example | ./arah -u https://target.example --authorized -xss -urls -
 | `-ua-random` | `false` | Random browser UA from the built-in pool |
 | `-wordlist` | — | Extra probe-path file (repeatable; one path per line or bare name, `#` comments) |
 | `-max-probes` | `120` | Hard cap on probe paths per run (10–1000) |
+| `-soft404` | `true` | Suppress wildcard/catch-all probe responses using a random-path baseline |
 | `-surface` | `true` | Run the reflection pass (open redirect + reflected XSS) with `-authorized` |
 | `-xss` | `false` | XSS-focused pass: parameter discovery on every path + XSS proofs only |
 | `-urls` | — | GAU/waybackurls/katana URL list (`-` = stdin, must be piped; repeatable) |

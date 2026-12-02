@@ -66,6 +66,9 @@ header always matches the phases that actually run.
 - CORS reflection/wildcard checks (one `Origin` request).
 - `OPTIONS` method advertisement (the only non-GET request in ARAH's own engine).
 - Path probes: built-in generic + per-tech + robots/sitemap + `-wordlist`, capped by `-max-probes`.
+- **Soft-404 baseline**: one random-path GET; a probe with the same status and an
+  identical normalized body (or, for 200s, a near-identical length with the same
+  content-type class) is a catch-all response and is never validated (`-soft404`, default on).
 - Content validators (`.env`, `.git/config|HEAD`, manifests, `.htpasswd`, `.npmrc`,
   `.idea`, `.hg`, backups, `phpinfo`, `server-status`, Swagger/OpenAPI, Actuator,
   `web.config`, `appsettings.json`, `trace.axd`, Dockerfiles, Telescope, Tomcat,
@@ -249,7 +252,7 @@ arah -u https://target --authorized -js -js-scripts 10 -js-maps 2 -js-extract=fa
 | Phase | Requests |
 |---|---|
 | RECON | 3 (root, robots, sitemap) |
-| ACTIVE CHECKS | 4 generic + ≤ `-max-probes` (120) |
+| ACTIVE CHECKS | 4 generic + 1 soft-404 baseline + ≤ `-max-probes` (120) |
 | SURFACE REFLECTION | ≤ `-crawl-pages` (5) + endpoints × (1–4) + ladder ≤ `-max-payloads` |
 | DOM SURFACE | seed (≤1) + ≤ `-crawl-pages` (5) + ≤ 10 scripts |
 | JS SURFACE | seed (≤1) + ≤ `-js-scripts` (20) bundles + ≤ `-js-maps` (5) maps |

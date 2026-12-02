@@ -6,6 +6,8 @@
 package checks
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -38,13 +40,24 @@ type Input struct {
 	Extra     []string // user-supplied probe paths (-wordlist)
 	Robots    string
 	Sitemap   []string
-	MaxProbes int // 0 = 120
+	MaxProbes int  // 0 = 120
+	Soft404   bool // compare probes against a random-path baseline
 	UI        *ui.UI
 }
 
+// Stats summarises one active-checks pass.
+type Stats struct {
+	BaselineOK     bool
+	BaselineStatus int
+	BaselineBytes  int
+	Probed         int
+	Suppressed     int
+}
+
 // Run executes the authorized active checks and returns findings + interesting reachable paths.
-func Run(c *httpx.Client, in Input) ([]model.Finding, []string) {
+func Run(c *httpx.Client, in Input) ([]model.Finding, []string, Stats) {
 	base, ua, u := in.Base, in.UA, in.UI
+	var stats Stats
 
 	u.Phase("ACTIVE CHECKS", "headers · cookies · CORS · methods · words + robots")
 
@@ -98,6 +111,23 @@ func Run(c *httpx.Client, in Input) ([]model.Finding, []string) {
 	}
 	u.Info("probing %d path(s) selected for the detected stack", len(paths))
 
+	// Soft-404 baseline: one random path. When the app answers a catch-all page
+	// for anything (wildcard 200/403/404), probes that look identical are not
+	// validated — this is the main false-positive killer for path checks.
+	var baseline soft404
+	if in.Soft404 {
+		baseline = fetchSoft404(c, base)
+		if baseline.ok {
+			stats.BaselineOK = true
+			stats.BaselineStatus = baseline.status
+			stats.BaselineBytes = len(baseline.body)
+			u.Info("soft-404 baseline: HTTP %d · %d B (random path)", baseline.status, len(baseline.body))
+		} else {
+			u.Info("soft-404 baseline: unavailable (random path request failed)")
+		}
+	}
+	stats.Probed = len(paths)
+
 	blocked := 0
 	warned := map[string]bool{}
 	for i, p := range paths {
@@ -127,6 +157,10 @@ func Run(c *httpx.Client, in Input) ([]model.Finding, []string) {
 			continue
 		}
 		ct := resp.Header.Get("Content-Type")
+		if baseline.matches(resp.Status, resp.Body, ct) {
+			stats.Suppressed++
+			continue
+		}
 		if v := validatorFor(p); v != nil {
 			if ok, title, sev := v(resp.Status, resp.Body, ct); ok {
 				f := model.Finding{
@@ -153,8 +187,11 @@ func Run(c *httpx.Client, in Input) ([]model.Finding, []string) {
 	if blocked > 0 {
 		u.Warn("%d response(s) blocked/challenged — verify exposures manually via proxy", blocked)
 	}
+	if stats.Suppressed > 0 {
+		u.Info("soft-404: suppressed %d wildcard response(s)", stats.Suppressed)
+	}
 	u.OK("probes complete · %d hit(s) · %d reachable path(s)", len(findings), len(reachable))
-	return findings, reachable
+	return findings, reachable, stats
 }
 
 // robotsPaths turns robots.txt Allow/Disallow entries + sitemap URLs into
@@ -750,6 +787,82 @@ func telescopeVal(status int, body []byte, ct string) (bool, string, model.Sever
 		return true, "Laravel Telescope/Horizon exposed", model.SevMedium
 	}
 	return false, "", ""
+}
+
+// ---- soft-404 baseline ----
+
+// soft404 is the random-path reference response. A probe that matches it is a
+// wildcard/catch-all answer, not the file we asked for.
+type soft404 struct {
+	ok     bool
+	status int
+	body   []byte
+	norm   string
+	ct     string
+}
+
+// fetchSoft404 requests a random path that cannot exist. One request per run.
+func fetchSoft404(c *httpx.Client, base string) soft404 {
+	resp, err := c.Get(base + "/arah-soft404-" + randomHex(8))
+	if err != nil || resp == nil {
+		return soft404{}
+	}
+	return soft404{
+		ok:     true,
+		status: resp.Status,
+		body:   resp.Body,
+		norm:   normalizeBody(resp.Body),
+		ct:     resp.Header.Get("Content-Type"),
+	}
+}
+
+// matches reports whether a probe response is indistinguishable from the
+// catch-all baseline: same status, and either an identical normalized body or
+// (for 200s) a near-identical length with the same content-type class.
+func (b soft404) matches(status int, body []byte, ct string) bool {
+	if !b.ok || status != b.status {
+		return false
+	}
+	if normalizeBody(body) == b.norm {
+		return true
+	}
+	if b.status != 200 || !sameCTClass(ct, b.ct) {
+		return false
+	}
+	d := len(body) - len(b.body)
+	if d < 0 {
+		d = -d
+	}
+	tol := len(b.body) / 50 // 2%
+	if tol < 32 {
+		tol = 32
+	}
+	return d <= tol
+}
+
+// normalizeBody collapses whitespace and lowercases so templated catch-all
+// pages compare equal despite formatting differences.
+func normalizeBody(b []byte) string {
+	return strings.ToLower(strings.Join(strings.Fields(string(b)), " "))
+}
+
+func sameCTClass(a, b string) bool {
+	a = strings.ToLower(strings.TrimSpace(a))
+	b = strings.ToLower(strings.TrimSpace(b))
+	if a == "" || b == "" {
+		return a == b
+	}
+	ma, _, _ := strings.Cut(a, ";")
+	mb, _, _ := strings.Cut(b, ";")
+	return strings.TrimSpace(ma) == strings.TrimSpace(mb)
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "probe"
+	}
+	return hex.EncodeToString(b)
 }
 
 // ---- helpers ----
